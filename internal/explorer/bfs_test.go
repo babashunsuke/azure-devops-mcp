@@ -465,3 +465,30 @@ func TestRelationNameResolution(t *testing.T) {
 		t.Errorf("fallback Name = %q", got)
 	}
 }
+
+// TestItemLimitDoesNotReportFailures guards against reporting work items that
+// were skipped by max_items as "not returned by the API".
+func TestItemLimitDoesNotReportFailures(t *testing.T) {
+	f := newFake()
+	f.add(1, "Feature", "root")
+	for i := 2; i <= 10; i++ {
+		f.add(i, "Bug", "b")
+		f.link(1, azuredevops.RelHierarchyForward, i)
+	}
+	res, err := explorer.Explore(context.Background(), f, explorer.Options{ID: 1, MaxDepth: 2, MaxItems: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Graph.Failed) != 0 {
+		t.Fatalf("items skipped by max_items were reported as failures: %v", res.Graph.Failed)
+	}
+	if res.Partial {
+		t.Fatal("result marked partial although only the item limit applied")
+	}
+	if res.Fetched != 4 {
+		t.Fatalf("fetched = %d, want 4", res.Fetched)
+	}
+	if len(res.Graph.ItemLimited) != 6 {
+		t.Fatalf("item limited = %v", res.Graph.ItemLimited)
+	}
+}

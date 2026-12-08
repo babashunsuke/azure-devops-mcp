@@ -307,8 +307,9 @@ type Revision struct {
 
 // RelationChange is an added or removed relation in a revision.
 type RelationChange struct {
-	Added   *Relation `json:"added,omitempty"`
-	Removed *Relation `json:"removed,omitempty"`
+	// Added and Removed hold every link changed in the same revision.
+	Added   []Relation `json:"added,omitempty"`
+	Removed []Relation `json:"removed,omitempty"`
 }
 
 // RelationType is an Azure DevOps work item relation type definition.

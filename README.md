@@ -789,12 +789,37 @@ go vet ./...         # 成功
 - linux/amd64・linux/arm64 の静的バイナリ生成成功（`file` で確認）
 - 設定ファイル読込・検証（不正値で起動失敗）を確認
 
+### 実 Azure DevOps 環境での確認（実施済み）
+
+Azure DevOps Services の実組織に対して、実バイナリを stdio で接続して確認しました。
+
+| 項目 | 結果 |
+|---|---|
+| 認証（PAT / Basic） | OK |
+| Relation Types API | OK（16 種を取得。標準リンクの解決を確認） |
+| `get_work_item` | OK（38 フィールド、親 1・子 18 リンク、カスタムフィールド含む） |
+| `get_work_item_comments` | OK（コメント無しの項目で `totalCount: 0`） |
+| `get_work_item_history` | OK（3 リビジョン、フィールド差分・リンク追加を取得） |
+| `get_work_item_attachments` | OK（動画 17MB はメタデータのみ返却、内容は返さない） |
+| `search_work_items` | OK（WIQL 生成・実行、複数タイプのヒット） |
+| `export_work_item_context` | OK（20 件、タイプ別集計、部分失敗なし、上限は `item_limited` で報告） |
+
+実環境で発見・修正した不具合:
+
+- **履歴 API の `relations` 形状**: 実 API は `{"added": [ ... ]}`（キーが
+  `added`/`removed`、値が配列）を返す。単一オブジェクトを想定していたため
+  JSON デコードに失敗していた。`json.RawMessage` で受けて明示的にデコードする
+  方式に変更し、実際の形を再現するテストを追加
+- **`max_items` 到達時の誤報告**: 件数上限で取得しなかった Work Item を
+  「API が返さなかった」失敗として報告していた。上限は `item_limited` のみで
+  報告するよう修正
+
 ### 未検証の項目（明示）
 
-- **実 Azure DevOps 環境での動作**（認証情報がないため未実施）
-  - 実際の Relation Types API の応答、カスタムリンク種別
-  - 添付ファイル取得（`fileName` クエリ付き URL）の実挙動
-  - 大規模プロジェクトでのレート制限挙動
+- テキスト添付ファイルの内容取得（実環境のサンプルにテキスト添付が無かったため。
+  モックでは検証済み）
+- 大規模プロジェクトでのレート制限（429）の実挙動
+- カスタムリンク種別の実データ（組織の Relation Types は標準 16 種のみ）
 - systemd ユニットの実機適用（ユニットの文法・内容の確認まで）
 - Caddy の実機適用（`caddy validate` は Caddy 未導入のため未実行）
 - Pi / Hermes 等の実クライアントからの接続（公式 SDK のクライアントで確認）

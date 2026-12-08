@@ -2,6 +2,7 @@ package azuredevops
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"sort"
@@ -24,19 +25,24 @@ type HistoryOptions struct {
 // HistoryResult is the outcome of a revision retrieval.
 type HistoryResult struct {
 	Revisions []model.Revision `json:"revisions"`
+	// Warnings collects non-fatal decoding problems.
+	Warnings []string `json:"warnings,omitempty"`
 	// Truncated is true when MaxRevisions stopped the scan early.
 	Truncated        bool   `json:"truncated"`
 	TruncationReason string `json:"truncation_reason,omitempty"`
 }
 
 type rawRevision struct {
-	ID          int                     `json:"id"`
-	Rev         int                     `json:"rev"`
-	RevisedBy   map[string]any          `json:"revisedBy"`
-	RevisedDate string                  `json:"revisedDate"`
-	Fields      map[string]rawFieldVal  `json:"fields"`
-	Relations   map[string]rawRelChange `json:"relations"`
-	URL         string                  `json:"url"`
+	ID          int                    `json:"id"`
+	Rev         int                    `json:"rev"`
+	RevisedBy   map[string]any         `json:"revisedBy"`
+	RevisedDate string                 `json:"revisedDate"`
+	Fields      map[string]rawFieldVal `json:"fields"`
+	// Relations is kept raw: decoding a map with struct values fails for
+	// payloads whose values are arrays ({"added":[...]}), so each entry is
+	// decoded explicitly in GetHistory.
+	Relations map[string]json.RawMessage `json:"relations"`
+	URL       string                     `json:"url"`
 }
 
 type rawFieldVal struct {
@@ -44,10 +50,17 @@ type rawFieldVal struct {
 	NewValue any `json:"newValue"`
 }
 
-type rawRelChange struct {
-	Added   *rawRelation `json:"added"`
-	Removed *rawRelation `json:"removed"`
-}
+// rawRelChange is one entry of a revision's "relations" object.
+//
+// The REST API shape is:
+//
+//	"relations": { "added": [ {rel, url, attributes}, ... ],
+//	               "removed": [ ... ] }
+//
+// so the map key is "added" or "removed" and its value is an array of
+// relations. (A map with a struct value cannot decode that array, which is why
+// the entries are kept as json.RawMessage and decoded into a slice.)
+type rawRelChange []rawRelation
 
 // GetHistory returns the revisions (update history) of a work item.
 //
@@ -112,17 +125,28 @@ func (c *Client) GetHistory(ctx context.Context, id int, opts HistoryOptions) (*
 			}
 			if opts.IncludeRelationChanges && len(rr.Relations) > 0 {
 				rev.Relations = make(map[string]model.RelationChange, len(rr.Relations))
-				for k, rc := range rr.Relations {
-					ch := model.RelationChange{}
-					if rc.Added != nil {
-						rel := c.convertRelation(*rc.Added, project)
-						ch.Added = &rel
+				for kind, rawChange := range rr.Relations {
+					var rels rawRelChange
+					if err := json.Unmarshal(rawChange, &rels); err != nil {
+						res.Warnings = append(res.Warnings,
+							fmt.Sprintf("revision %d: could not decode relation change %q: %v", rr.Rev, kind, err))
+						continue
 					}
-					if rc.Removed != nil {
-						rel := c.convertRelation(*rc.Removed, project)
-						ch.Removed = &rel
+					converted := make([]model.Relation, 0, len(rels))
+					for i := range rels {
+						converted = append(converted, c.convertRelation(rels[i], project))
 					}
-					rev.Relations[k] = ch
+					ch := rev.Relations[kind]
+					switch kind {
+					case "added":
+						ch.Added = append(ch.Added, converted...)
+					case "removed":
+						ch.Removed = append(ch.Removed, converted...)
+					default:
+						// Unknown change kinds are kept under their own key.
+						ch.Added = append(ch.Added, converted...)
+					}
+					rev.Relations[kind] = ch
 				}
 			}
 			res.Revisions = append(res.Revisions, rev)
