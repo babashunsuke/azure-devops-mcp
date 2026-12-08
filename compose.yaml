@@ -1,0 +1,44 @@
+# Docker Compose deployment.
+#
+#   cp .env.example .env   # fill in AZURE_DEVOPS_* and MCP_AUTH_TOKEN
+#   docker compose up -d --build
+#
+# The service listens on 127.0.0.1:8080 by default: put Caddy (see
+# deploy/caddy/Caddyfile) in front of it for HTTPS, or change the port
+# mapping only if the network is trusted.
+
+services:
+  azure-devops-mcp:
+    build:
+      context: .
+      args:
+        VERSION: ${VERSION:-dev}
+    image: azure-devops-mcp:latest
+    container_name: azure-devops-mcp
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      MCP_TRANSPORT: http
+      # Inside the container the listener must bind all interfaces; access is
+      # restricted by the published port and the bearer token.
+      MCP_LISTEN_ADDRESS: 0.0.0.0:8080
+      LOG_FORMAT: json
+    ports:
+      - "127.0.0.1:8080:8080"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/azure-devops-mcp", "-version"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

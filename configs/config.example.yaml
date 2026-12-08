@@ -1,0 +1,54 @@
+# azure-devops-mcp configuration example.
+#
+# Precedence: environment variables override values in this file.
+# Secrets (pat, auth_token) should normally be supplied through environment
+# variables or a systemd EnvironmentFile, not committed to this file.
+
+# --- Azure DevOps -----------------------------------------------------------
+# Organization name only (the part after https://dev.azure.com/).
+organization: your-organization
+# Default project used when a tool call does not specify one.
+project: your-project
+# Personal Access Token with "Work Items (Read)" scope. Prefer AZURE_DEVOPS_PAT.
+pat: ""
+# Optional: restrict which projects may be queried. Empty = any project the PAT
+# can see. When set, tool calls must use one of these names.
+allowed_projects: []
+# Optional base URL override (Azure DevOps Server / tests). Must use https
+# unless the host is loopback.
+# base_url: https://dev.azure.com
+
+# --- MCP transport ----------------------------------------------------------
+# stdio or http
+transport: stdio
+listen_address: 127.0.0.1:8080
+endpoint: /mcp
+# Bearer token required from MCP clients on the HTTP transport. Mandatory when
+# listening on a non-loopback address. Minimum 16 characters.
+auth_token: ""
+# Accepted Origin header values for browser based MCP clients.
+# Requests without an Origin header (CLI agents) are always accepted.
+allowed_origins: []
+read_header_timeout: 15s
+shutdown_timeout: 15s
+
+# --- Exploration and output limits ------------------------------------------
+max_depth: 3
+max_items: 100
+max_concurrency: 4
+max_output_chars: 100000
+max_attachment_bytes: 10485760
+max_body_bytes: 33554432
+
+# --- HTTP behaviour towards Azure DevOps ------------------------------------
+request_timeout: 30s
+max_retries: 3
+retry_base_delay: 500ms
+retry_max_delay: 15s
+tool_timeout: 5m
+
+# --- Logging ----------------------------------------------------------------
+# debug, info, warn, error
+log_level: info
+# text or json
+log_format: text

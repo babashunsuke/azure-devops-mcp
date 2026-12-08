@@ -1,0 +1,54 @@
+[Unit]
+Description=Azure DevOps read-only MCP server
+Documentation=https://github.com/babashunsuke/azure-devops-mcp
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=azuredevops-mcp
+Group=azuredevops-mcp
+WorkingDirectory=/opt/azure-devops-mcp
+
+# Secrets live in this file (mode 0600, owned by the service user):
+#   AZURE_DEVOPS_ORGANIZATION=...
+#   AZURE_DEVOPS_PROJECT=...
+#   AZURE_DEVOPS_PAT=...
+#   MCP_AUTH_TOKEN=...
+EnvironmentFile=/etc/azure-devops-mcp/azure-devops-mcp.env
+
+# Non-secret settings.
+Environment=MCP_TRANSPORT=http
+Environment=MCP_LISTEN_ADDRESS=127.0.0.1:8080
+Environment=MCP_ENDPOINT=/mcp
+Environment=LOG_FORMAT=json
+Environment=LOG_LEVEL=info
+
+ExecStart=/opt/azure-devops-mcp/azure-devops-mcp
+Restart=on-failure
+RestartSec=5s
+
+# Graceful shutdown: SIGTERM is forwarded and the server drains connections.
+KillSignal=SIGTERM
+TimeoutStopSec=30s
+
+# --- Hardening -------------------------------------------------------------
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+# The service only reads its environment and writes logs to the journal.
+ReadWritePaths=/dev/null
+
+[Install]
+WantedBy=multi-user.target

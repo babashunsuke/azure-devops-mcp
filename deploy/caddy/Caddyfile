@@ -1,0 +1,55 @@
+# Caddy reverse proxy for azure-devops-mcp (automatic HTTPS).
+#
+# Replace mcp.example.com with your host name. Caddy obtains and renews the
+# certificate automatically (ports 80/443 must be reachable).
+#
+# The MCP server itself listens on 127.0.0.1:8080 and validates its own
+# bearer token (MCP_AUTH_TOKEN). Caddy adds TLS in front of it.
+
+mcp.example.com {
+	encode zstd gzip
+
+	# The MCP endpoint and the health check are the only exposed paths.
+	@mcp {
+		path /mcp
+	}
+	@health {
+		path /healthz
+	}
+
+	handle @mcp {
+		reverse_proxy 127.0.0.1:8080 {
+			# Streamable HTTP uses long lived responses: disable buffering
+			# and allow streaming.
+			flush_interval -1
+			transport http {
+				read_timeout 10m
+				write_timeout 10m
+			}
+		}
+	}
+
+	handle @health {
+		reverse_proxy 127.0.0.1:8080
+	}
+
+	handle {
+		respond "Not found" 404
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	log {
+		output file /var/log/caddy/azure-devops-mcp.log {
+			roll_size 10mb
+			roll_keep 5
+		}
+		# Access logs contain client IPs; adjust retention to your policy.
+		format json
+	}
+}

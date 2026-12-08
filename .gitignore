@@ -1,0 +1,22 @@
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+configs/config.yaml
+*.pat
+secrets/
+
+# Build output
+/bin/
+/dist/
+azure-devops-mcp
+*.exe
+*.test
+*.out
+coverage.*
+
+# Editor / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
