@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -23,8 +24,32 @@ import (
 	"github.com/babashunsuke/azure-devops-mcp/internal/logging"
 )
 
-// Version is the server version reported to MCP clients.
-const Version = "1.0.0"
+// Version is the server version reported to MCP clients when the binary was
+// built without -X main.version. Release builds override it with
+// mcp.SetVersion (see cmd/azure-devops-mcp/main.go).
+const DefaultVersion = "1.0.0"
+
+var (
+	versionMu sync.RWMutex
+	version   = DefaultVersion
+)
+
+// Version returns the version reported to MCP clients and /healthz.
+func Version() string {
+	versionMu.RLock()
+	defer versionMu.RUnlock()
+	return version
+}
+
+// SetVersion overrides the reported version (build metadata).
+func SetVersion(v string) {
+	if strings.TrimSpace(v) == "" {
+		return
+	}
+	versionMu.Lock()
+	version = v
+	versionMu.Unlock()
+}
 
 // Instructions describes the server to MCP clients. It is written to help
 // small local models choose the right tool.
@@ -51,7 +76,7 @@ func NewServer(svc *Service, logger *slog.Logger) *Server {
 	s := mcp.NewServer(&mcp.Implementation{
 		Name:    "azure-devops-mcp",
 		Title:   "Azure DevOps read-only context server",
-		Version: Version,
+		Version: Version(),
 	}, &mcp.ServerOptions{
 		Instructions: Instructions,
 		Logger:       logger,
@@ -485,7 +510,7 @@ func (s *Server) NewHTTPHandler(opts HTTPOptions) (http.Handler, error) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"status":"ok","service":"azure-devops-mcp","version":"` + Version + `"}`))
+		_, _ = w.Write([]byte(`{"status":"ok","service":"azure-devops-mcp","version":"` + Version() + `"}`))
 	})
 	mux.Handle(endpoint, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Origin validation (DNS rebinding / CSRF style protection).

@@ -528,3 +528,48 @@ func TestStreamableHTTPClientSession(t *testing.T) {
 type roundTripperFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// TestVersionOverride guards that the build version reaches the MCP server
+// info and /healthz (they previously reported a hard coded constant).
+func TestVersionOverride(t *testing.T) {
+	ado := newMockADO(t)
+	// main.go calls SetVersion before building the server, because the SDK
+	// snapshots the implementation during NewServer.
+	mcp.SetVersion("v9.9.9-test")
+	defer mcp.SetVersion("")
+	srv := mcp.NewServer(newService(t, ado), silentLogger())
+
+	handler, err := srv.NewHTTPHandler(mcp.HTTPOptions{
+		Endpoint:      "/mcp",
+		AccessControl: auth.AllowAllAccessControl{},
+		Logger:        silentLogger(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(handler)
+	defer ts.Close()
+
+	resp, err := http.Get(ts.URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(body), "v9.9.9-test") {
+		t.Fatalf("healthz does not report the build version: %s", body)
+	}
+
+	client := sdk.NewClient(&sdk.Implementation{Name: "v", Version: "0"}, nil)
+	cs, err := client.Connect(context.Background(), &sdk.StreamableClientTransport{
+		Endpoint:             ts.URL + "/mcp",
+		DisableStandaloneSSE: true,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	if got := cs.InitializeResult().ServerInfo.Version; got != "v9.9.9-test" {
+		t.Fatalf("server info version = %q", got)
+	}
+}

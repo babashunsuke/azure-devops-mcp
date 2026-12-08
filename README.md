@@ -1,5 +1,7 @@
 # azure-devops-mcp
 
+[![CI](https://github.com/babashunsuke/azure-devops-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/babashunsuke/azure-devops-mcp/actions/workflows/ci.yml)
+
 Azure DevOps の Work Item（開発要求・不具合・実装内容・議論・試験情報など）を
 **読み取り専用**で収集し、MCP（Model Context Protocol）対応の AI エージェントに
 提供する Go 製 MCP Server です。
