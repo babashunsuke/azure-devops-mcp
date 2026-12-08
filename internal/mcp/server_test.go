@@ -746,3 +746,56 @@ func TestExportExplicitFalseDisablesGroup(t *testing.T) {
 		t.Fatalf("include_children=false traversed %d items, want 1", payload.Total)
 	}
 }
+
+// TestRelatedAndTreeHonourOutputCap ensures every exploration tool applies
+// MAX_OUTPUT_CHARS (previously only export_work_item_context did).
+func TestRelatedAndTreeHonourOutputCap(t *testing.T) {
+	ado := newMockADO(t)
+	ado.add(1, "Epic", "root title that is long enough to matter")
+	for i := 2; i <= 8; i++ {
+		ado.add(i, "Bug", "child title that is long enough to matter")
+		ado.link(1, i, "System.LinkTypes.Hierarchy-Forward")
+	}
+	svc := newService(t, ado)
+	svc.MaxOutputChars = 400
+	srv := mcp.NewServer(svc, silentLogger())
+	cs := connectInMemory(t, srv)
+
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"get_related_work_items", map[string]any{"id": 1, "max_depth": 2}},
+		{"get_work_item_tree", map[string]any{"id": 1, "max_depth": 2, "direction": "children"}},
+	} {
+		res := callTool(t, cs, tc.tool, tc.args)
+		if res.IsError {
+			t.Fatalf("%s: tool error: %s", tc.tool, textOf(res))
+		}
+		text := textOf(res)
+		if len(text) > svc.MaxOutputChars+400 {
+			t.Fatalf("%s: output is %d chars, cap is %d", tc.tool, len(text), svc.MaxOutputChars)
+		}
+		if !strings.Contains(text, "Output truncated") {
+			t.Fatalf("%s: truncation note missing:\n%s", tc.tool, text)
+		}
+	}
+}
+
+// TestRelatedIncludesCommentsInMarkdown checks that the collected comments are
+// rendered (the render config previously dropped them).
+func TestRelatedIncludesCommentsInMarkdown(t *testing.T) {
+	ado := newMockADO(t)
+	ado.add(1, "Bug", "root")
+	srv := mcp.NewServer(newService(t, ado), silentLogger())
+	cs := connectInMemory(t, srv)
+	res := callTool(t, cs, "get_related_work_items", map[string]any{
+		"id": 1, "max_depth": 1, "include_comments": true,
+	})
+	if res.IsError {
+		t.Fatalf("tool error: %s", textOf(res))
+	}
+	if !strings.Contains(textOf(res), "## Comments") {
+		t.Fatalf("comments missing from markdown output:\n%s", textOf(res))
+	}
+}

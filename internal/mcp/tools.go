@@ -354,7 +354,13 @@ func (s *Service) GetRelatedWorkItems(ctx context.Context, in GetRelatedWorkItem
 	if in.IncludeHistory {
 		s.collectHistory(ctx, res, out, in.Project)
 	}
-	md := s.renderExploration(res, out, renderConfig{IncludeFields: in.IncludeFields})
+	md := s.renderExploration(res, out, renderConfig{
+		IncludeFields:      in.IncludeFields,
+		MaxOutputChars:     s.MaxOutputChars,
+		IncludeComments:    in.IncludeComments,
+		IncludeAttachments: in.IncludeAttachments,
+		IncludeHistory:     in.IncludeHistory,
+	})
 	if normalizeFormat(in.OutputFormat) == "json" {
 		return out, md, nil
 	}
@@ -395,6 +401,11 @@ func (s *Service) GetWorkItemTree(ctx context.Context, in GetWorkItemTreeInput) 
 	sb.WriteString(s.renderTree(res))
 	sb.WriteString("\n")
 	md := sb.String() + s.renderExplorationSummary(res, out)
+	if truncated, ok := converter.TruncateMarkdown(md, s.MaxOutputChars); ok {
+		md = truncated + fmt.Sprintf("\n\n> Output truncated at %d characters. Increase MAX_OUTPUT_CHARS to see more.\n", s.MaxOutputChars)
+		out.Truncated = true
+		out.TruncationNote = fmt.Sprintf("output truncated at %d characters", s.MaxOutputChars)
+	}
 	if normalizeFormat(in.OutputFormat) == "json" {
 		return out, md, nil
 	}

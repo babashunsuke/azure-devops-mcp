@@ -75,9 +75,13 @@ type Logger interface {
 
 // Client talks to Azure DevOps. It is safe for concurrent use.
 type Client struct {
-	org             string
-	defaultProject  string
+	org            string
+	defaultProject string
+	// allowedProjects is the lower-cased lookup set; allowedOrder keeps the
+	// original spelling so that the project name sent to Azure DevOps is not
+	// mangled (project names are case sensitive in request paths).
 	allowedProjects map[string]bool
+	allowedOrder    []string
 	baseURL         *url.URL
 	auth            auth.Provider
 	http            *http.Client
@@ -178,15 +182,21 @@ func NewClient(opts ClientOptions) (*Client, error) {
 		opts.RetryMaxDelay = 15 * time.Second
 	}
 	allowed := make(map[string]bool, len(opts.AllowedProjects))
+	allowedOrder := make([]string, 0, len(opts.AllowedProjects))
 	for _, p := range opts.AllowedProjects {
 		if p = strings.TrimSpace(p); p != "" {
-			allowed[strings.ToLower(p)] = true
+			key := strings.ToLower(p)
+			if !allowed[key] {
+				allowedOrder = append(allowedOrder, p)
+			}
+			allowed[key] = true
 		}
 	}
 	c := &Client{
 		org:             opts.Organization,
 		defaultProject:  strings.TrimSpace(opts.DefaultProject),
 		allowedProjects: allowed,
+		allowedOrder:    allowedOrder,
 		baseURL:         bu,
 		auth:            opts.Auth,
 		http:            opts.HTTPClient,
@@ -293,17 +303,23 @@ func (c *Client) ResolveProject(project string) (string, error) {
 	}
 	if len(c.allowedProjects) > 0 {
 		if p == "" {
-			if len(c.allowedProjects) == 1 {
-				for k := range c.allowedProjects {
-					// Recover the original spelling is not possible; use the key.
-					p = k
-				}
+			if len(c.allowedOrder) == 1 {
+				// Recover the configured spelling, not the lower-cased key.
+				p = c.allowedOrder[0]
 			} else {
 				return "", errors.New("project must be specified: multiple projects are allowed")
 			}
 		}
 		if !c.allowedProjects[strings.ToLower(p)] {
 			return "", fmt.Errorf("project %q is not in the allowed project list", p)
+		}
+		// Normalise to the configured spelling so the request path matches the
+		// real project name regardless of the caller's casing.
+		for _, name := range c.allowedOrder {
+			if strings.EqualFold(name, p) {
+				p = name
+				break
+			}
 		}
 	}
 	return p, nil

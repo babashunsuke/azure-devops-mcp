@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -328,5 +329,134 @@ func TestExternalRelationNeverFetched(t *testing.T) {
 		if strings.Contains(req, "169.254.169.254") {
 			t.Fatal("external URL was requested")
 		}
+	}
+}
+
+// TestResolveProjectKeepsConfiguredSpelling guards against lower-casing the
+// project name: Azure DevOps request paths are case sensitive.
+func TestResolveProjectKeepsConfiguredSpelling(t *testing.T) {
+	m := NewMockServer(t)
+	c := m.Client(t, func(o *azuredevops.ClientOptions) {
+		o.DefaultProject = ""
+		o.AllowedProjects = []string{"Payments", "Billing"}
+	})
+	// A single allowed project is used when none is given, with its spelling.
+	single := m.Client(t, func(o *azuredevops.ClientOptions) {
+		o.DefaultProject = ""
+		o.AllowedProjects = []string{"Payments"}
+	})
+	if got, err := single.ResolveProject(""); err != nil || got != "Payments" {
+		t.Fatalf("single allowed project = %q, %v", got, err)
+	}
+	if got, err := c.ResolveProject("PAYMENTS"); err != nil || got != "Payments" {
+		t.Fatalf("case normalisation = %q, %v", got, err)
+	}
+	if got, err := c.ResolveProject("billing"); err != nil || got != "Billing" {
+		t.Fatalf("case normalisation = %q, %v", got, err)
+	}
+	if _, err := c.ResolveProject(""); err == nil {
+		t.Fatal("ambiguous default project must require an explicit choice")
+	}
+	if _, err := c.ResolveProject("Other"); err == nil {
+		t.Fatal("project outside the allow-list accepted")
+	}
+}
+
+// TestRedirectPolicyRejectsCrossHost ensures credentials are never forwarded to
+// another host by a redirect.
+func TestRedirectPolicyRejectsCrossHost(t *testing.T) {
+	// The target server records whether it is ever reached.
+	reached := make(chan string, 1)
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached <- r.Host
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/stolen", http.StatusFound)
+	}))
+	defer origin.Close()
+
+	client := azuredevops.NewHTTPClient(5 * time.Second)
+	req, _ := http.NewRequest(http.MethodGet, origin.URL+"/start", nil)
+	req.SetBasicAuth("", "secret-pat")
+	_, err := client.Do(req)
+	if err == nil {
+		t.Fatal("expected the cross-host redirect to be refused")
+	}
+	if !strings.Contains(err.Error(), "cross-host redirect") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	select {
+	case host := <-reached:
+		t.Fatalf("redirect target was contacted: %s", host)
+	default:
+	}
+}
+
+// TestRedirectLimit stops redirect loops.
+func TestRedirectLimit(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, srv.URL+"/loop", http.StatusFound)
+	}))
+	defer srv.Close()
+	client := azuredevops.NewHTTPClient(5 * time.Second)
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/loop", nil)
+	if _, err := client.Do(req); err == nil {
+		t.Fatal("redirect loop was not stopped")
+	}
+}
+
+// TestRetryAfterHeaderIsHonoured checks that a 429 with Retry-After is retried
+// and the delay is bounded by RetryMaxDelay.
+func TestRetryAfterHeaderIsHonoured(t *testing.T) {
+	m := NewMockServer(t)
+	m.AddItem(&MockItem{ID: 77, Type: "Bug", Title: "rl"})
+	m.Failures["/workItems/77"] = []int{http.StatusTooManyRequests}
+	c := m.Client(t, func(o *azuredevops.ClientOptions) {
+		o.RetryMaxDelay = 50 * time.Millisecond
+	})
+	start := time.Now()
+	if _, err := c.GetWorkItem(context.Background(), 77, azuredevops.GetWorkItemOptions{}); err != nil {
+		t.Fatalf("expected success after Retry-After: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("retry delay not bounded: %v", elapsed)
+	}
+}
+
+// TestUnhandledStatusIsNotRetried keeps 4xx (other than 429) from being retried.
+func TestUnhandledStatusIsNotRetried(t *testing.T) {
+	m := NewMockServer(t)
+	m.Failures["/workItems/78"] = []int{http.StatusBadRequest, http.StatusBadRequest}
+	c := m.Client(t)
+	if _, err := c.GetWorkItem(context.Background(), 78, azuredevops.GetWorkItemOptions{}); err == nil {
+		t.Fatal("expected an error")
+	}
+	if n := m.CountRequests("/workItems/78"); n != 1 {
+		t.Fatalf("400 was retried %d times", n-1)
+	}
+}
+
+// TestErrorDoesNotLeakAuthHeader checks the redaction helper on transport
+// errors that mention the Authorization header.
+func TestErrorDoesNotLeakAuthHeader(t *testing.T) {
+	c, err := azuredevops.NewClient(azuredevops.ClientOptions{
+		Organization: "org",
+		BaseURL:      "https://127.0.0.1:1",
+		Auth:         stubAuth{},
+		MaxRetries:   0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.GetWorkItem(context.Background(), 1, azuredevops.GetWorkItemOptions{})
+	if err == nil {
+		t.Fatal("expected a connection error")
+	}
+	if strings.Contains(err.Error(), "Basic stub") {
+		t.Fatalf("credentials leaked: %v", err)
 	}
 }

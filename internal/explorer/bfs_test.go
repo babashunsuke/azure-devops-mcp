@@ -433,3 +433,35 @@ func TestExploreForwardCycleStillDetected(t *testing.T) {
 		t.Fatal("forward cycle not detected")
 	}
 }
+
+// TestRelationNameResolution covers the name to reference name mapping used by
+// the relation_types argument, including custom and unknown names.
+func TestRelationNameResolution(t *testing.T) {
+	idx := azuredevops.NewRelationTypeIndex(append(
+		append([]model.RelationType{}, azuredevops.FallbackRelationTypes...),
+		model.RelationType{ReferenceName: "Custom.LinkTypes.Blocks", Name: "Blocks", Usage: "WorkItemLink"},
+	))
+	cases := map[string]string{
+		"Parent":                             azuredevops.RelHierarchyReverse,
+		"parent":                             azuredevops.RelHierarchyReverse,
+		"System.LinkTypes.Hierarchy-Forward": azuredevops.RelHierarchyForward,
+		"Duplicate Of":                       azuredevops.RelDuplicateOf,
+		"tested by":                          azuredevops.RelTestedByForward,
+		"Blocks":                             "Custom.LinkTypes.Blocks",
+	}
+	for in, want := range cases {
+		refs := idx.ResolveName(in)
+		if len(refs) == 0 || refs[0] != want {
+			t.Errorf("ResolveName(%q) = %v, want %q", in, refs, want)
+		}
+	}
+	if got := idx.ResolveName("no such link"); len(got) != 0 {
+		t.Errorf("unknown name resolved to %v", got)
+	}
+	if got := idx.Name("Custom.LinkTypes.Blocks"); got != "Blocks" {
+		t.Errorf("Name = %q", got)
+	}
+	if got := idx.Name("Unknown.Ref"); got != "Unknown.Ref" {
+		t.Errorf("fallback Name = %q", got)
+	}
+}
