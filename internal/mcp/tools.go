@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/babashunsuke/azure-devops-mcp/internal/azuredevops"
@@ -111,11 +112,11 @@ type ExportWorkItemContextInput struct {
 	Project                  string   `json:"project,omitempty" jsonschema:"project name; omit to use the configured default project"`
 	MaxDepth                 int      `json:"max_depth,omitempty" jsonschema:"maximum link hops (0 or omitted = server default; -1 = only the starting item)"`
 	MaxItems                 int      `json:"max_items,omitempty" jsonschema:"maximum number of work items (0 or omitted = server default)"`
-	IncludeParent            bool     `json:"include_parent,omitempty" jsonschema:"follow links to parents"`
-	IncludeChildren          bool     `json:"include_children,omitempty" jsonschema:"follow links to children"`
-	IncludeRelated           bool     `json:"include_related,omitempty" jsonschema:"follow related links"`
-	IncludeDependencies      bool     `json:"include_dependencies,omitempty" jsonschema:"follow predecessor/successor links"`
-	IncludeTestCases         bool     `json:"include_test_cases,omitempty" jsonschema:"follow tested-by/tests links"`
+	IncludeParent            *bool    `json:"include_parent,omitempty" jsonschema:"follow links to parents (omit to use the default link set)"`
+	IncludeChildren          *bool    `json:"include_children,omitempty" jsonschema:"follow links to children (omit to use the default link set)"`
+	IncludeRelated           *bool    `json:"include_related,omitempty" jsonschema:"follow related links (omit to use the default link set)"`
+	IncludeDependencies      *bool    `json:"include_dependencies,omitempty" jsonschema:"follow predecessor/successor links (omit to use the default link set)"`
+	IncludeTestCases         *bool    `json:"include_test_cases,omitempty" jsonschema:"follow tested-by/tests links (omit to use the default link set)"`
 	RelationTypes            []string `json:"relation_types,omitempty" jsonschema:"explicit link types to follow (overrides the include_* flags)"`
 	WorkItemTypes            []string `json:"work_item_types,omitempty" jsonschema:"only return these work item types (traversal still passes through others)"`
 	IncludeComments          bool     `json:"include_comments,omitempty" jsonschema:"include comments"`
@@ -341,9 +342,6 @@ func (s *Service) GetRelatedWorkItems(ctx context.Context, in GetRelatedWorkItem
 	}
 	res, err := explorer.Explore(ctx, s.Client, opts)
 	if err != nil {
-		if res != nil {
-			return nil, "", err
-		}
 		return nil, "", err
 	}
 	out := s.buildExplorationOutput(res, opts)
@@ -440,24 +438,46 @@ func (s *Service) buildExplorationOutput(res *explorer.Result, opts explorer.Opt
 	return out
 }
 
+// collectComments fetches the comments of every collected work item.
+//
+// The requests run in parallel up to MaxConcurrency because comment fetching is
+// one API call per work item and a deep exploration can easily cover dozens of
+// items. Results are written under a mutex so the maps stay consistent.
 func (s *Service) collectComments(ctx context.Context, res *explorer.Result, out *ExplorationOutput, project string) {
 	out.Comments = map[int][]model.Comment{}
 	ids := res.Graph.CollectedIDs()
+	var (
+		mu        sync.Mutex
+		wg        sync.WaitGroup
+		sem       = make(chan struct{}, maxInt(s.MaxConcurrency, 1))
+		cancelled bool
+	)
 	for _, id := range ids {
-		if err := ctx.Err(); err != nil {
-			out.Warnings = append(out.Warnings, "comment collection cancelled: "+err.Error())
-			return
+		if ctx.Err() != nil {
+			cancelled = true
+			break
 		}
-		r, err := s.Client.GetComments(ctx, id, azuredevops.CommentsOptions{Project: project})
-		if err != nil {
-			out.Failed[id] = "comments: " + err.Error()
-			out.Partial = true
-			continue
-		}
-		out.Comments[id] = r.Comments
-		if r.TruncationReason != "" {
-			out.Warnings = append(out.Warnings, fmt.Sprintf("comments of #%d: %s", id, r.TruncationReason))
-		}
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			r, err := s.Client.GetComments(ctx, id, azuredevops.CommentsOptions{Project: project})
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				recordFailure(out, id, "comments: "+err.Error())
+				return
+			}
+			out.Comments[id] = r.Comments
+			if r.TruncationReason != "" {
+				out.Warnings = append(out.Warnings, fmt.Sprintf("comments of #%d: %s", id, r.TruncationReason))
+			}
+		}(id)
+	}
+	wg.Wait()
+	if cancelled || ctx.Err() != nil {
+		out.Warnings = append(out.Warnings, "comment collection stopped early: "+contextReason(ctx))
 	}
 }
 
@@ -475,21 +495,73 @@ func (s *Service) collectAttachments(res *explorer.Result, out *ExplorationOutpu
 	}
 }
 
+// collectHistory fetches the revision history of every collected work item,
+// in parallel up to MaxConcurrency.
 func (s *Service) collectHistory(ctx context.Context, res *explorer.Result, out *ExplorationOutput, project string) {
 	out.History = map[int][]model.Revision{}
-	for _, id := range res.Graph.CollectedIDs() {
-		if err := ctx.Err(); err != nil {
-			out.Warnings = append(out.Warnings, "history collection cancelled: "+err.Error())
-			return
+	ids := res.Graph.CollectedIDs()
+	var (
+		mu        sync.Mutex
+		wg        sync.WaitGroup
+		sem       = make(chan struct{}, maxInt(s.MaxConcurrency, 1))
+		cancelled bool
+	)
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			cancelled = true
+			break
 		}
-		r, err := s.Client.GetHistory(ctx, id, azuredevops.HistoryOptions{Project: project})
-		if err != nil {
-			out.Failed[id] = "history: " + err.Error()
-			out.Partial = true
-			continue
-		}
-		out.History[id] = r.Revisions
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			r, err := s.Client.GetHistory(ctx, id, azuredevops.HistoryOptions{Project: project})
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				recordFailure(out, id, "history: "+err.Error())
+				return
+			}
+			out.History[id] = r.Revisions
+			if r.TruncationReason != "" {
+				out.Warnings = append(out.Warnings, fmt.Sprintf("history of #%d: %s", id, r.TruncationReason))
+			}
+		}(id)
 	}
+	wg.Wait()
+	if cancelled || ctx.Err() != nil {
+		out.Warnings = append(out.Warnings, "history collection stopped early: "+contextReason(ctx))
+	}
+}
+
+// recordFailure notes a partial failure without discarding an earlier reason
+// for the same work item.
+func recordFailure(out *ExplorationOutput, id int, reason string) {
+	if out.Failed == nil {
+		out.Failed = map[int]string{}
+	}
+	if prev, ok := out.Failed[id]; ok && prev != "" {
+		out.Failed[id] = prev + "; " + reason
+	} else {
+		out.Failed[id] = reason
+	}
+	out.Partial = true
+}
+
+// contextReason renders the cancellation reason.
+func contextReason(ctx context.Context) string {
+	if err := ctx.Err(); err != nil {
+		return err.Error()
+	}
+	return "cancelled"
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 type renderConfig struct {
@@ -1038,21 +1110,21 @@ func (s *Service) ExportContext(ctx context.Context, in ExportWorkItemContextInp
 	if err != nil {
 		return nil, "", err
 	}
-	boolPtr := func(b bool) *bool { return &b }
 	opts := explorer.Options{
-		ID:                  in.ID,
-		Project:             in.Project,
-		MaxDepth:            s.maxDepth(in.MaxDepth),
-		MaxItems:            s.maxItems(in.MaxItems),
-		Concurrency:         s.MaxConcurrency,
-		Include:             in.RelationTypes,
-		Direction:           dir,
-		WorkItemTypes:       in.WorkItemTypes,
-		IncludeParent:       boolPtr(in.IncludeParent),
-		IncludeChildren:     boolPtr(in.IncludeChildren),
-		IncludeRelated:      boolPtr(in.IncludeRelated),
-		IncludeDependencies: boolPtr(in.IncludeDependencies),
-		IncludeTestCases:    boolPtr(in.IncludeTestCases),
+		ID:            in.ID,
+		Project:       in.Project,
+		MaxDepth:      s.maxDepth(in.MaxDepth),
+		MaxItems:      s.maxItems(in.MaxItems),
+		Concurrency:   s.MaxConcurrency,
+		Include:       in.RelationTypes,
+		Direction:     dir,
+		WorkItemTypes: in.WorkItemTypes,
+		// nil means "use the default link set"; false disables the group.
+		IncludeParent:       in.IncludeParent,
+		IncludeChildren:     in.IncludeChildren,
+		IncludeRelated:      in.IncludeRelated,
+		IncludeDependencies: in.IncludeDependencies,
+		IncludeTestCases:    in.IncludeTestCases,
 	}
 	res, err := explorer.Explore(ctx, s.Client, opts)
 	if err != nil {
@@ -1073,7 +1145,7 @@ func (s *Service) ExportContext(ctx context.Context, in ExportWorkItemContextInp
 					return nil, "", err
 				}
 				if !azuredevops.IsTextFile(a.Name) {
-					out.Warnings = append(out.Warnings, fmt.Sprintf("#%d %s: binary attachment, content not returned", id, a.Name))
+					out.Warnings = append(out.Warnings, fmt.Sprintf("#%d %s: binary attachment, content not returned (metadata only)", id, a.Name))
 					continue
 				}
 				c, err := s.Client.DownloadAttachment(ctx, in.Project, a.ID, a.Name, s.MaxAttachmentBytes)

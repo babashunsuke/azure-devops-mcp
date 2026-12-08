@@ -491,11 +491,11 @@ WIQL で Work Item を検索します。ユーザー入力は WIQL リテラル�
 | `project` | string | 設定値 | プロジェクト |
 | `max_depth` | integer | `MAX_DEPTH` | 最大探索深度 |
 | `max_items` | integer | `MAX_ITEMS` | 最大取得件数 |
-| `include_parent` | boolean | false | 親方向を辿る |
-| `include_children` | boolean | false | 子方向を辿る |
-| `include_related` | boolean | false | Related を辿る |
-| `include_dependencies` | boolean | false | 前後関係を辿る |
-| `include_test_cases` | boolean | false | テストリンクを辿る |
+| `include_parent` | boolean | 省略時は既定セット | 親方向を辿る（`false` で無効） |
+| `include_children` | boolean | 省略時は既定セット | 子方向を辿る（`false` で無効） |
+| `include_related` | boolean | 省略時は既定セット | Related を辿る（`false` で無効） |
+| `include_dependencies` | boolean | 省略時は既定セット | 前後関係を辿る（`false` で無効） |
+| `include_test_cases` | boolean | 省略時は既定セット | テストリンクを辿る（`false` で無効） |
 | `relation_types` | string[] | - | 明示的にリンク種別を指定（include_* より優先） |
 | `work_item_types` | string[] | 全タイプ | 出力対象タイプ |
 | `include_comments` | boolean | false | コメントを含める |
@@ -506,8 +506,10 @@ WIQL で Work Item を検索します。ユーザー入力は WIQL リテラル�
 | `output_format` | string | `markdown` | `json` / `markdown` |
 | `max_output_chars` | integer | `MAX_OUTPUT_CHARS` | 出力文字数上限 |
 
-`include_parent` 等の `include_*` は**省略すると既定のリンクセット**を使い、
-`false` を明示したグループだけを除外します（部分指定で意図せず他を落としません）。
+`include_parent` 等の `include_*` は**省略すると既定のリンクセット**（Parent, Child,
+Related, Predecessor, Successor, Duplicate, Duplicate Of, Tested By, Tests）を使い、
+`false` を明示したグループだけを除外します。一部だけ指定しても、指定しなかった
+グループは既定どおり辿ります。
 
 出力に含まれるもの:
 

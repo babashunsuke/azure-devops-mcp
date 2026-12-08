@@ -138,12 +138,13 @@ func registerTools(s *mcp.Server, svc *Service, logger *slog.Logger) {
 		if in.ID <= 0 {
 			return nil, "", errors.New("id must be a positive integer")
 		}
-		_, md, err := svc.GetWorkItem(ctx, in)
+		// One fetch serves both formats: calling GetWorkItem twice would double
+		// the API usage and could return inconsistent data.
+		detail, md, err := svc.GetWorkItem(ctx, in)
 		if err != nil {
 			return nil, "", err
 		}
 		if normalizeFormat(in.OutputFormat) == "json" {
-			detail, _, _ := svc.GetWorkItem(ctx, in)
 			return jsonResult(detail), md, nil
 		}
 		return textResult(md), md, nil
