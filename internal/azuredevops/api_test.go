@@ -162,3 +162,67 @@ func TestRelationTypesFromAPI(t *testing.T) {
 	}
 	azuredevops.ResetRelationTypeCache()
 }
+
+// TestHistoryRelationChangesArray reproduces the real API shape: the added and
+// removed relations are arrays (several links may change in one revision).
+// The previous struct expected a single object and failed to decode.
+func TestHistoryRelationChangesArray(t *testing.T) {
+	m := NewMockServer(t)
+	m.AddItem(&MockItem{ID: 51, Type: "Feature", Title: "h"})
+	m.Updates[51] = []map[string]any{
+		{"System.State": map[string]any{"oldValue": "New", "newValue": "Active"}},
+		{"System.Title": map[string]any{"oldValue": "a", "newValue": "b"}},
+	}
+	m.UpdateRelations[51] = map[int]map[string]any{
+		0: {
+			"added": []map[string]any{
+				{"rel": "System.LinkTypes.Hierarchy-Forward", "url": m.workItemURL(52), "attributes": map[string]any{"name": "Child"}},
+				{"rel": "System.LinkTypes.Related", "url": m.workItemURL(53), "attributes": map[string]any{"name": "Related"}},
+			},
+		},
+		1: {
+			"removed": []map[string]any{
+				{"rel": "System.LinkTypes.Related", "url": m.workItemURL(53), "attributes": map[string]any{"name": "Related"}},
+			},
+		},
+	}
+	c := m.Client(t)
+	res, err := c.GetHistory(context.Background(), 51, azuredevops.HistoryOptions{IncludeRelationChanges: true})
+	if err != nil {
+		t.Fatalf("GetHistory: %v", err)
+	}
+	if len(res.Revisions) != 2 {
+		t.Fatalf("revisions = %d", len(res.Revisions))
+	}
+	first := res.Revisions[0]
+	if len(first.Relations["added"].Added) != 2 {
+		t.Fatalf("added links = %+v", first.Relations["added"])
+	}
+	if first.Relations["added"].Added[0].TargetID != 52 {
+		t.Fatalf("added target = %d", first.Relations["added"].Added[0].TargetID)
+	}
+	second := res.Revisions[1]
+	if len(second.Relations["removed"].Removed) != 1 || second.Relations["removed"].Removed[0].TargetID != 53 {
+		t.Fatalf("removed links = %+v", second.Relations["removed"])
+	}
+}
+
+// TestHistoryWithoutRelationChangesIgnoresRelations keeps the default path
+// working when relations are present in the payload.
+func TestHistoryWithoutRelationChangesIgnoresRelations(t *testing.T) {
+	m := NewMockServer(t)
+	m.AddItem(&MockItem{ID: 52, Type: "Bug", Title: "h"})
+	m.Updates[52] = []map[string]any{{"System.State": map[string]any{"oldValue": "New", "newValue": "Active"}}}
+	m.UpdateRelations[52] = map[int]map[string]any{0: {"added": []map[string]any{{"rel": "System.LinkTypes.Related", "url": m.workItemURL(53)}}}}
+	c := m.Client(t)
+	res, err := c.GetHistory(context.Background(), 52, azuredevops.HistoryOptions{})
+	if err != nil {
+		t.Fatalf("GetHistory: %v", err)
+	}
+	if len(res.Revisions) != 1 {
+		t.Fatalf("revisions = %d", len(res.Revisions))
+	}
+	if len(res.Revisions[0].Relations) != 0 {
+		t.Fatal("relations decoded even though IncludeRelationChanges is false")
+	}
+}

@@ -11,6 +11,11 @@ organization: your-organization
 project: your-project
 # Personal Access Token with "Work Items (Read)" scope. Prefer AZURE_DEVOPS_PAT.
 pat: ""
+# systemd normally discovers the credential through CREDENTIALS_DIRECTORY.
+# For an explicitly mounted plaintext credential, set this path and leave pat empty.
+# pat_credential_file: /run/credentials/azure-devops-mcp.service/azure-devops-pat
+# Non-secret local metadata exposed by get_pat_status (optional).
+# pat_metadata_file: /var/lib/azure-devops-mcp/pat/current/metadata.json
 # Optional: restrict which projects may be queried. Empty = any project the PAT
 # can see. When set, tool calls must use one of these names.
 allowed_projects: []

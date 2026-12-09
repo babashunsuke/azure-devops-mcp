@@ -352,11 +352,13 @@ func RenderHistory(wi *model.WorkItem, revs []model.Revision, truncatedNote stri
 			sort.Strings(keys)
 			for _, k := range keys {
 				rc := r.Relations[k]
-				if rc.Added != nil {
-					fmt.Fprintf(&sb, "- link added: %s → %s\n", rc.Added.Rel, relationTarget(rc.Added))
+				for i := range rc.Added {
+					rel := &rc.Added[i]
+					fmt.Fprintf(&sb, "- link added: %s → %s\n", rel.Rel, relationTarget(rel))
 				}
-				if rc.Removed != nil {
-					fmt.Fprintf(&sb, "- link removed: %s → %s\n", rc.Removed.Rel, relationTarget(rc.Removed))
+				for i := range rc.Removed {
+					rel := &rc.Removed[i]
+					fmt.Fprintf(&sb, "- link removed: %s → %s\n", rel.Rel, relationTarget(rel))
 				}
 			}
 		}

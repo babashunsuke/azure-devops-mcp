@@ -1,0 +1,7 @@
+# Root-owned file. Contains no PAT. Use a private webhook URL if required.
+organization: your-organization
+project: your-project
+store_dir: /var/lib/azure-devops-mcp/pat
+notification:
+  method: stdout # stdout (journal under systemd) or webhook
+  # webhook_url: https://example.com/pat-notifications

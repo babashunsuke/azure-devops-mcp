@@ -9,7 +9,7 @@ secrets/
 # Build output
 /bin/
 /dist/
-azure-devops-mcp
+/azure-devops-mcp
 *.exe
 *.test
 *.out

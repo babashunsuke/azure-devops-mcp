@@ -433,3 +433,62 @@ func TestExploreForwardCycleStillDetected(t *testing.T) {
 		t.Fatal("forward cycle not detected")
 	}
 }
+
+// TestRelationNameResolution covers the name to reference name mapping used by
+// the relation_types argument, including custom and unknown names.
+func TestRelationNameResolution(t *testing.T) {
+	idx := azuredevops.NewRelationTypeIndex(append(
+		append([]model.RelationType{}, azuredevops.FallbackRelationTypes...),
+		model.RelationType{ReferenceName: "Custom.LinkTypes.Blocks", Name: "Blocks", Usage: "WorkItemLink"},
+	))
+	cases := map[string]string{
+		"Parent":                             azuredevops.RelHierarchyReverse,
+		"parent":                             azuredevops.RelHierarchyReverse,
+		"System.LinkTypes.Hierarchy-Forward": azuredevops.RelHierarchyForward,
+		"Duplicate Of":                       azuredevops.RelDuplicateOf,
+		"tested by":                          azuredevops.RelTestedByForward,
+		"Blocks":                             "Custom.LinkTypes.Blocks",
+	}
+	for in, want := range cases {
+		refs := idx.ResolveName(in)
+		if len(refs) == 0 || refs[0] != want {
+			t.Errorf("ResolveName(%q) = %v, want %q", in, refs, want)
+		}
+	}
+	if got := idx.ResolveName("no such link"); len(got) != 0 {
+		t.Errorf("unknown name resolved to %v", got)
+	}
+	if got := idx.Name("Custom.LinkTypes.Blocks"); got != "Blocks" {
+		t.Errorf("Name = %q", got)
+	}
+	if got := idx.Name("Unknown.Ref"); got != "Unknown.Ref" {
+		t.Errorf("fallback Name = %q", got)
+	}
+}
+
+// TestItemLimitDoesNotReportFailures guards against reporting work items that
+// were skipped by max_items as "not returned by the API".
+func TestItemLimitDoesNotReportFailures(t *testing.T) {
+	f := newFake()
+	f.add(1, "Feature", "root")
+	for i := 2; i <= 10; i++ {
+		f.add(i, "Bug", "b")
+		f.link(1, azuredevops.RelHierarchyForward, i)
+	}
+	res, err := explorer.Explore(context.Background(), f, explorer.Options{ID: 1, MaxDepth: 2, MaxItems: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Graph.Failed) != 0 {
+		t.Fatalf("items skipped by max_items were reported as failures: %v", res.Graph.Failed)
+	}
+	if res.Partial {
+		t.Fatal("result marked partial although only the item limit applied")
+	}
+	if res.Fetched != 4 {
+		t.Fatalf("fetched = %d, want 4", res.Fetched)
+	}
+	if len(res.Graph.ItemLimited) != 6 {
+		t.Fatalf("item limited = %v", res.Graph.ItemLimited)
+	}
+}

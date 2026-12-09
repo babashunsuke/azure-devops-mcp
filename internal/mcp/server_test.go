@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,6 +27,11 @@ type mockADO struct {
 	Srv   *httptest.Server
 	items map[int]map[string]any
 	rels  map[int][]map[string]any
+	// mu guards requests and failPath (collection runs concurrently).
+	mu       sync.Mutex
+	requests []string
+	// failPath makes matching request paths fail with 500.
+	failPath map[string]bool
 }
 
 func newMockADO(t *testing.T) *mockADO {
@@ -33,6 +40,19 @@ func newMockADO(t *testing.T) *mockADO {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		lp := strings.ToLower(p)
+		m.mu.Lock()
+		m.requests = append(m.requests, lp)
+		fail := false
+		for frag := range m.failPath {
+			if strings.Contains(lp, frag) {
+				fail = true
+			}
+		}
+		m.mu.Unlock()
+		if fail {
+			http.Error(w, `{"message":"injected failure"}`, http.StatusInternalServerError)
+			return
+		}
 		switch {
 		case strings.HasSuffix(lp, "workitemrelationtypes"):
 			writeJSON(w, map[string]any{"count": 0, "value": []any{}})
@@ -197,6 +217,7 @@ func TestToolsList(t *testing.T) {
 		t.Fatalf("ListTools: %v", err)
 	}
 	want := []string{
+		"get_pat_status",
 		"get_work_item", "get_related_work_items", "get_work_item_tree",
 		"get_work_item_comments", "get_work_item_history", "get_work_item_attachments",
 		"search_work_items", "export_work_item_context",
@@ -218,6 +239,34 @@ func TestToolsList(t *testing.T) {
 	}
 	if len(res.Tools) != len(want) {
 		t.Errorf("tools = %d, want %d", len(res.Tools), len(want))
+	}
+}
+
+func TestPATStatusDoesNotExposeCredentials(t *testing.T) {
+	ado := newMockADO(t)
+	svc := newService(t, ado)
+	path := filepath.Join(t.TempDir(), "metadata.json")
+	data := `{"registered_at":"2024-04-01T00:00:00Z","expires_at":"2024-05-03T00:00:00Z","pat":"SENSITIVE"}`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	svc.PATMetadataFile = path
+	cs := connectInMemory(t, mcp.NewServer(svc, silentLogger()))
+	res := callTool(t, cs, "get_pat_status", map[string]any{})
+	b, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.IsError || strings.Contains(string(b), "SENSITIVE") || !strings.Contains(string(b), "expiring") {
+		t.Fatalf("unexpected status: %s", b)
+	}
+	if err := os.WriteFile(path, []byte(`SENSITIVE invalid metadata`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	res = callTool(t, cs, "get_pat_status", map[string]any{})
+	b, _ = json.Marshal(res)
+	if !res.IsError || strings.Contains(string(b), "SENSITIVE") {
+		t.Fatalf("invalid metadata leaked or accepted: %s", b)
 	}
 }
 
@@ -528,3 +577,255 @@ func TestStreamableHTTPClientSession(t *testing.T) {
 type roundTripperFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// TestVersionOverride guards that the build version reaches the MCP server
+// info and /healthz (they previously reported a hard coded constant).
+func TestVersionOverride(t *testing.T) {
+	ado := newMockADO(t)
+	// main.go calls SetVersion before building the server, because the SDK
+	// snapshots the implementation during NewServer.
+	mcp.SetVersion("v9.9.9-test")
+	defer mcp.SetVersion("")
+	srv := mcp.NewServer(newService(t, ado), silentLogger())
+
+	handler, err := srv.NewHTTPHandler(mcp.HTTPOptions{
+		Endpoint:      "/mcp",
+		AccessControl: auth.AllowAllAccessControl{},
+		Logger:        silentLogger(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(handler)
+	defer ts.Close()
+
+	resp, err := http.Get(ts.URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(body), "v9.9.9-test") {
+		t.Fatalf("healthz does not report the build version: %s", body)
+	}
+
+	client := sdk.NewClient(&sdk.Implementation{Name: "v", Version: "0"}, nil)
+	cs, err := client.Connect(context.Background(), &sdk.StreamableClientTransport{
+		Endpoint:             ts.URL + "/mcp",
+		DisableStandaloneSSE: true,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	if got := cs.InitializeResult().ServerInfo.Version; got != "v9.9.9-test" {
+		t.Fatalf("server info version = %q", got)
+	}
+}
+
+// TestGetWorkItemJSONFetchesOnce guards against fetching the work item twice
+// when JSON output is requested (one fetch must serve both formats).
+func TestGetWorkItemJSONFetchesOnce(t *testing.T) {
+	ado := newMockADO(t)
+	ado.add(1, "Bug", "once")
+	srv := mcp.NewServer(newService(t, ado), silentLogger())
+	cs := connectInMemory(t, srv)
+	res := callTool(t, cs, "get_work_item", map[string]any{"id": 1, "output_format": "json"})
+	if res.IsError {
+		t.Fatalf("tool error: %s", textOf(res))
+	}
+	// The mock counts requests by path; the root item is fetched once.
+	ado.mu.Lock()
+	requests := append([]string{}, ado.requests...)
+	ado.mu.Unlock()
+	itemCalls := 0
+	for _, r := range requests {
+		if strings.Contains(strings.ToLower(r), "/_apis/wit/workitems/1") {
+			itemCalls++
+		}
+	}
+	if itemCalls != 1 {
+		t.Fatalf("work item fetched %d times, want 1 (requests: %v)", itemCalls, requests)
+	}
+}
+
+// TestExplorationCommentHistoryFailuresMerged checks that a work item that
+// fails in more than one collection keeps every reason.
+func TestExplorationCommentHistoryFailuresMerged(t *testing.T) {
+	ado := newMockADO(t)
+	ado.add(1, "Bug", "root")
+	ado.add(2, "Task", "child")
+	ado.link(1, 2, "System.LinkTypes.Hierarchy-Forward")
+	// Both comment and history endpoints fail for item 2.
+	ado.failPath = map[string]bool{"/workitems/2/comments": true, "/workitems/2/updates": true}
+	srv := mcp.NewServer(newService(t, ado), silentLogger())
+	cs := connectInMemory(t, srv)
+	res := callTool(t, cs, "export_work_item_context", map[string]any{
+		"id": 1, "max_depth": 2, "include_children": true,
+		"include_comments": true, "include_history": true, "output_format": "json",
+	})
+	if res.IsError {
+		t.Fatalf("tool error: %s", textOf(res))
+	}
+	var payload struct {
+		Failed  map[string]string `json:"failed"`
+		Partial bool              `json:"partial"`
+	}
+	if err := json.Unmarshal([]byte(textOf(res)), &payload); err != nil {
+		t.Fatalf("json: %v", err)
+	}
+	if !payload.Partial {
+		t.Fatal("partial must be true when items fail")
+	}
+	reason := payload.Failed["2"]
+	if !strings.Contains(reason, "comments") || !strings.Contains(reason, "history") {
+		t.Fatalf("failure reasons were not merged: %q", reason)
+	}
+}
+
+// TestExplorationCancelled checks that a cancelled context stops collection and
+// is reported rather than silently returning incomplete data.
+func TestExplorationCancelled(t *testing.T) {
+	ado := newMockADO(t)
+	for i := 1; i <= 5; i++ {
+		ado.add(i, "Bug", "b")
+	}
+	svc := newService(t, ado)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, _, err := svc.ExportContext(ctx, mcp.ExportWorkItemContextInput{ID: 1, MaxDepth: 1, IncludeComments: true})
+	if err == nil {
+		t.Fatal("expected an error for a cancelled context")
+	}
+}
+
+// TestExplorationConcurrentCollection exercises comment/history collection for
+// several work items; run with -race to verify the map writes are safe.
+func TestExplorationConcurrentCollection(t *testing.T) {
+	ado := newMockADO(t)
+	ado.add(1, "Epic", "root")
+	for i := 2; i <= 9; i++ {
+		ado.add(i, "Bug", "child")
+		ado.link(1, i, "System.LinkTypes.Hierarchy-Forward")
+	}
+	svc := newService(t, ado)
+	svc.MaxConcurrency = 4
+	out, _, err := svc.ExportContext(context.Background(), mcp.ExportWorkItemContextInput{
+		ID: 1, MaxDepth: 2, IncludeComments: true, IncludeHistory: true, OutputFormat: "json",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	export := out.(*mcp.ExportOutput)
+	if len(export.Comments) != 9 {
+		t.Fatalf("comments collected for %d items, want 9", len(export.Comments))
+	}
+	if len(export.History) != 9 {
+		t.Fatalf("history collected for %d items, want 9", len(export.History))
+	}
+}
+
+// TestExportOmittedFlagsUseDefaultSet guards the documented contract: omitting
+// the include_* flags must traverse the default link set rather than nothing.
+func TestExportOmittedFlagsUseDefaultSet(t *testing.T) {
+	ado := newMockADO(t)
+	ado.add(1, "Epic", "root")
+	ado.add(2, "Feature", "child")
+	ado.link(1, 2, "System.LinkTypes.Hierarchy-Forward")
+	srv := mcp.NewServer(newService(t, ado), silentLogger())
+	cs := connectInMemory(t, srv)
+	res := callTool(t, cs, "export_work_item_context", map[string]any{
+		"id": 1, "max_depth": 2, "output_format": "json",
+	})
+	if res.IsError {
+		t.Fatalf("tool error: %s", textOf(res))
+	}
+	var payload struct {
+		Total int `json:"total_count"`
+	}
+	if err := json.Unmarshal([]byte(textOf(res)), &payload); err != nil {
+		t.Fatalf("json: %v", err)
+	}
+	if payload.Total != 2 {
+		t.Fatalf("omitted flags traversed %d items, want 2 (default link set)", payload.Total)
+	}
+}
+
+// TestExportExplicitFalseDisablesGroup verifies that an explicit false still
+// removes a link group.
+func TestExportExplicitFalseDisablesGroup(t *testing.T) {
+	ado := newMockADO(t)
+	ado.add(1, "Epic", "root")
+	ado.add(2, "Feature", "child")
+	ado.link(1, 2, "System.LinkTypes.Hierarchy-Forward")
+	srv := mcp.NewServer(newService(t, ado), silentLogger())
+	cs := connectInMemory(t, srv)
+	res := callTool(t, cs, "export_work_item_context", map[string]any{
+		"id": 1, "max_depth": 2, "include_children": false, "output_format": "json",
+	})
+	if res.IsError {
+		t.Fatalf("tool error: %s", textOf(res))
+	}
+	var payload struct {
+		Total int `json:"total_count"`
+	}
+	if err := json.Unmarshal([]byte(textOf(res)), &payload); err != nil {
+		t.Fatalf("json: %v", err)
+	}
+	if payload.Total != 1 {
+		t.Fatalf("include_children=false traversed %d items, want 1", payload.Total)
+	}
+}
+
+// TestRelatedAndTreeHonourOutputCap ensures every exploration tool applies
+// MAX_OUTPUT_CHARS (previously only export_work_item_context did).
+func TestRelatedAndTreeHonourOutputCap(t *testing.T) {
+	ado := newMockADO(t)
+	ado.add(1, "Epic", "root title that is long enough to matter")
+	for i := 2; i <= 8; i++ {
+		ado.add(i, "Bug", "child title that is long enough to matter")
+		ado.link(1, i, "System.LinkTypes.Hierarchy-Forward")
+	}
+	svc := newService(t, ado)
+	svc.MaxOutputChars = 400
+	srv := mcp.NewServer(svc, silentLogger())
+	cs := connectInMemory(t, srv)
+
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"get_related_work_items", map[string]any{"id": 1, "max_depth": 2}},
+		{"get_work_item_tree", map[string]any{"id": 1, "max_depth": 2, "direction": "children"}},
+	} {
+		res := callTool(t, cs, tc.tool, tc.args)
+		if res.IsError {
+			t.Fatalf("%s: tool error: %s", tc.tool, textOf(res))
+		}
+		text := textOf(res)
+		if len(text) > svc.MaxOutputChars+400 {
+			t.Fatalf("%s: output is %d chars, cap is %d", tc.tool, len(text), svc.MaxOutputChars)
+		}
+		if !strings.Contains(text, "Output truncated") {
+			t.Fatalf("%s: truncation note missing:\n%s", tc.tool, text)
+		}
+	}
+}
+
+// TestRelatedIncludesCommentsInMarkdown checks that the collected comments are
+// rendered (the render config previously dropped them).
+func TestRelatedIncludesCommentsInMarkdown(t *testing.T) {
+	ado := newMockADO(t)
+	ado.add(1, "Bug", "root")
+	srv := mcp.NewServer(newService(t, ado), silentLogger())
+	cs := connectInMemory(t, srv)
+	res := callTool(t, cs, "get_related_work_items", map[string]any{
+		"id": 1, "max_depth": 1, "include_comments": true,
+	})
+	if res.IsError {
+		t.Fatalf("tool error: %s", textOf(res))
+	}
+	if !strings.Contains(textOf(res), "## Comments") {
+		t.Fatalf("comments missing from markdown output:\n%s", textOf(res))
+	}
+}

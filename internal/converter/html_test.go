@@ -173,3 +173,32 @@ func TestTruncateMarkdown(t *testing.T) {
 		t.Fatal("unexpected truncation")
 	}
 }
+
+// TestFormatFieldValueVariants covers the value shapes Azure DevOps returns.
+func TestFormatFieldValueVariants(t *testing.T) {
+	cases := []struct {
+		name  string
+		field string
+		value any
+		want  string
+	}{
+		{"string", "System.State", "Active", "Active"},
+		{"bool", "Custom.Flag", true, "true"},
+		{"int-ish float", "Microsoft.VSTS.Common.Priority", float64(2), "2"},
+		{"fractional", "Custom.Ratio", 1.25, "1.25"},
+		{"identity", "System.AssignedTo", map[string]any{"displayName": "Jamal", "uniqueName": "jamal@example.com"}, "Jamal <jamal@example.com>"},
+		{"identity same", "System.AssignedTo", map[string]any{"displayName": "jamal@example.com", "uniqueName": "jamal@example.com"}, "jamal@example.com"},
+		{"picklist", "Custom.Env", map[string]any{"key": "prod", "value": "Production"}, "Production (prod)"},
+		{"picklist key only", "Custom.Env", map[string]any{"key": "prod"}, "prod"},
+		{"object", "Custom.Obj", map[string]any{"a": float64(1)}, `{"a":1}`},
+		{"nil", "Custom.Nil", nil, ""},
+		{"rich text html", model.FieldDescription, "<p>a <b>b</b></p>", "a **b**"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := converter.FormatFieldValue(c.field, c.value); got != c.want {
+				t.Errorf("FormatFieldValue(%s, %#v) = %q, want %q", c.field, c.value, got, c.want)
+			}
+		})
+	}
+}

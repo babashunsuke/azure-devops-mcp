@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily Azure DevOps PAT expiration check
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=15m
+Unit=azdo-pat-check.service
+
+[Install]
+WantedBy=timers.target

@@ -1,5 +1,7 @@
 # azure-devops-mcp
 
+[![CI](https://github.com/babashunsuke/azure-devops-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/babashunsuke/azure-devops-mcp/actions/workflows/ci.yml)
+
 Azure DevOps の Work Item（開発要求・不具合・実装内容・議論・試験情報など）を
 **読み取り専用**で収集し、MCP（Model Context Protocol）対応の AI エージェントに
 提供する Go 製 MCP Server です。
@@ -66,6 +68,7 @@ Azure DevOps 上の開発コンテキスト（要求・不具合・議論・試�
 | `get_work_item_attachments` | 添付ファイル情報取得（任意でテキスト内容） |
 | `search_work_items` | WIQL による検索 |
 | `export_work_item_context` | **中心ツール**。関連情報を一括で 1 つのドキュメントに出力 |
+| `get_pat_status` | ローカルのPAT登録・期限情報の確認（PAT本体は返さない） |
 
 ---
 
@@ -151,7 +154,7 @@ azure-devops-mcp/
 ### 必要環境
 
 - Go 1.26 以上（`go.mod` は go 1.26）
-- Linux（amd64 / arm64）。ビルドは macOS/Windows でも可能
+- Linux（amd64 / arm64）。PAT管理はLinux/systemd向けです
 
 ### ビルド
 
@@ -184,6 +187,11 @@ go vet ./...
 
 ## 4. Azure DevOps PAT の設定
 
+systemdで運用する場合は、`azdo-pat`による暗号化credentialの登録を使用してください。
+手動での登録・更新・復旧、`get_pat_status`、期限通知の設定は
+[PAT運用手順](docs/PAT_OPERATIONS.md)を参照してください。
+以下の環境変数方式は従来のstdio・Docker向けです。
+
 1. https://dev.azure.com/{organization}/_usersSettings/tokens を開く
 2. **New Token** で作成
 3. **Scopes**: `Work Items` → **Read** のみを選択（最小権限）
@@ -208,7 +216,9 @@ go vet ./...
 |---|---|---|
 | `AZURE_DEVOPS_ORGANIZATION` | （必須） | 組織名 |
 | `AZURE_DEVOPS_PROJECT` | 空 | 既定プロジェクト |
-| `AZURE_DEVOPS_PAT` | （必須） | PAT |
+| `AZURE_DEVOPS_PAT` | 空 | 従来方式のPAT指定。systemd credential使用時は設定しない |
+| `AZURE_DEVOPS_PAT_CREDENTIAL_FILE` | 空 | PAT credentialファイル。設定時は従来のPAT指定と併用不可 |
+| `AZURE_DEVOPS_PAT_METADATA_FILE` | 空 | `get_pat_status`用の秘密を含まないメタデータ |
 | `AZURE_DEVOPS_BASE_URL` | `https://dev.azure.com` | 接続先（テスト用） |
 | `ALLOWED_PROJECTS` | 空（制限なし） | アクセス許可プロジェクト（カンマ区切り） |
 | `MCP_TRANSPORT` | `stdio` | `stdio` または `http` |
@@ -489,11 +499,11 @@ WIQL で Work Item を検索します。ユーザー入力は WIQL リテラル�
 | `project` | string | 設定値 | プロジェクト |
 | `max_depth` | integer | `MAX_DEPTH` | 最大探索深度 |
 | `max_items` | integer | `MAX_ITEMS` | 最大取得件数 |
-| `include_parent` | boolean | false | 親方向を辿る |
-| `include_children` | boolean | false | 子方向を辿る |
-| `include_related` | boolean | false | Related を辿る |
-| `include_dependencies` | boolean | false | 前後関係を辿る |
-| `include_test_cases` | boolean | false | テストリンクを辿る |
+| `include_parent` | boolean | 省略時は既定セット | 親方向を辿る（`false` で無効） |
+| `include_children` | boolean | 省略時は既定セット | 子方向を辿る（`false` で無効） |
+| `include_related` | boolean | 省略時は既定セット | Related を辿る（`false` で無効） |
+| `include_dependencies` | boolean | 省略時は既定セット | 前後関係を辿る（`false` で無効） |
+| `include_test_cases` | boolean | 省略時は既定セット | テストリンクを辿る（`false` で無効） |
 | `relation_types` | string[] | - | 明示的にリンク種別を指定（include_* より優先） |
 | `work_item_types` | string[] | 全タイプ | 出力対象タイプ |
 | `include_comments` | boolean | false | コメントを含める |
@@ -504,8 +514,10 @@ WIQL で Work Item を検索します。ユーザー入力は WIQL リテラル�
 | `output_format` | string | `markdown` | `json` / `markdown` |
 | `max_output_chars` | integer | `MAX_OUTPUT_CHARS` | 出力文字数上限 |
 
-`include_parent` 等の `include_*` は**省略すると既定のリンクセット**を使い、
-`false` を明示したグループだけを除外します（部分指定で意図せず他を落としません）。
+`include_parent` 等の `include_*` は**省略すると既定のリンクセット**（Parent, Child,
+Related, Predecessor, Successor, Duplicate, Duplicate Of, Tested By, Tests）を使い、
+`false` を明示したグループだけを除外します。一部だけ指定しても、指定しなかった
+グループは既定どおり辿ります。
 
 出力に含まれるもの:
 
@@ -700,14 +712,11 @@ make docker-multiarch   # docker buildx build --platform linux/amd64,linux/arm64
 ## 12. systemd での運用
 
 ```bash
-sudo useradd --system --no-create-home --shell /usr/sbin/nologin azuredevops-mcp
-sudo mkdir -p /opt/azure-devops-mcp /etc/azure-devops-mcp
-sudo install -m 0755 dist/azure-devops-mcp-linux-amd64 /opt/azure-devops-mcp/azure-devops-mcp
-sudo install -m 0600 -o azuredevops-mcp -g azuredevops-mcp \
-  deploy/systemd/azure-devops-mcp.env.example /etc/azure-devops-mcp/azure-devops-mcp.env
+make build
+sudo sh deploy/install.sh
+sudo editor /etc/azure-devops-mcp/pat.yaml
 sudo editor /etc/azure-devops-mcp/azure-devops-mcp.env
-sudo install -m 0644 deploy/systemd/azure-devops-mcp.service /etc/systemd/system/
-sudo systemctl daemon-reload
+sudo /opt/azure-devops-mcp/azdo-pat register -expires '2027-03-01T00:00:00Z'
 sudo systemctl enable --now azure-devops-mcp
 sudo systemctl status azure-devops-mcp
 journalctl -u azure-devops-mcp -f
@@ -715,6 +724,8 @@ journalctl -u azure-devops-mcp -f
 
 ユニットは `NoNewPrivileges`, `ProtectSystem=strict`, `PrivateTmp` 等でハードニングし、
 SIGTERM で graceful shutdown します。
+PATは`LoadCredentialEncrypted`で渡します。既存の`AZURE_DEVOPS_PAT`は環境ファイルから削除してください。
+更新・復旧と任意の定期期限チェックは[PAT運用手順](docs/PAT_OPERATIONS.md)を参照してください。
 
 ---
 
@@ -785,12 +796,37 @@ go vet ./...         # 成功
 - linux/amd64・linux/arm64 の静的バイナリ生成成功（`file` で確認）
 - 設定ファイル読込・検証（不正値で起動失敗）を確認
 
+### 実 Azure DevOps 環境での確認（実施済み）
+
+Azure DevOps Services の実組織に対して、実バイナリを stdio で接続して確認しました。
+
+| 項目 | 結果 |
+|---|---|
+| 認証（PAT / Basic） | OK |
+| Relation Types API | OK（16 種を取得。標準リンクの解決を確認） |
+| `get_work_item` | OK（38 フィールド、親 1・子 18 リンク、カスタムフィールド含む） |
+| `get_work_item_comments` | OK（コメント無しの項目で `totalCount: 0`） |
+| `get_work_item_history` | OK（3 リビジョン、フィールド差分・リンク追加を取得） |
+| `get_work_item_attachments` | OK（動画 17MB はメタデータのみ返却、内容は返さない） |
+| `search_work_items` | OK（WIQL 生成・実行、複数タイプのヒット） |
+| `export_work_item_context` | OK（20 件、タイプ別集計、部分失敗なし、上限は `item_limited` で報告） |
+
+実環境で発見・修正した不具合:
+
+- **履歴 API の `relations` 形状**: 実 API は `{"added": [ ... ]}`（キーが
+  `added`/`removed`、値が配列）を返す。単一オブジェクトを想定していたため
+  JSON デコードに失敗していた。`json.RawMessage` で受けて明示的にデコードする
+  方式に変更し、実際の形を再現するテストを追加
+- **`max_items` 到達時の誤報告**: 件数上限で取得しなかった Work Item を
+  「API が返さなかった」失敗として報告していた。上限は `item_limited` のみで
+  報告するよう修正
+
 ### 未検証の項目（明示）
 
-- **実 Azure DevOps 環境での動作**（認証情報がないため未実施）
-  - 実際の Relation Types API の応答、カスタムリンク種別
-  - 添付ファイル取得（`fileName` クエリ付き URL）の実挙動
-  - 大規模プロジェクトでのレート制限挙動
+- テキスト添付ファイルの内容取得（実環境のサンプルにテキスト添付が無かったため。
+  モックでは検証済み）
+- 大規模プロジェクトでのレート制限（429）の実挙動
+- カスタムリンク種別の実データ（組織の Relation Types は標準 16 種のみ）
 - systemd ユニットの実機適用（ユニットの文法・内容の確認まで）
 - Caddy の実機適用（`caddy validate` は Caddy 未導入のため未実行）
 - Pi / Hermes 等の実クライアントからの接続（公式 SDK のクライアントで確認）

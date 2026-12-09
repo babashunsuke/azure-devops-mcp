@@ -25,8 +25,13 @@ type MockServer struct {
 	Items map[int]*MockItem
 	// Comments keyed by work item id.
 	Comments map[int][]MockComment
-	// Updates keyed by work item id.
+	// Updates keyed by work item id. Each entry is the "fields" map of one
+	// revision.
 	Updates map[int][]map[string]any
+	// UpdateRelations keyed by work item id and revision index; each entry is
+	// the "relations" map of that revision. The real API returns the added and
+	// removed relations as arrays, so the mock does the same.
+	UpdateRelations map[int]map[int]map[string]any
 	// Attachments keyed by attachment id.
 	Attachments map[string]MockAttachment
 	// Requests records every request (method + path).
@@ -73,13 +78,14 @@ type MockAttachment struct {
 func NewMockServer(t *testing.T) *MockServer {
 	t.Helper()
 	m := &MockServer{
-		t:            t,
-		Items:        map[int]*MockItem{},
-		Comments:     map[int][]MockComment{},
-		Updates:      map[int][]map[string]any{},
-		Attachments:  map[string]MockAttachment{},
-		Failures:     map[string][]int{},
-		FailuresSeen: map[string]int{},
+		t:               t,
+		Items:           map[int]*MockItem{},
+		Comments:        map[int][]MockComment{},
+		Updates:         map[int][]map[string]any{},
+		UpdateRelations: map[int]map[int]map[string]any{},
+		Attachments:     map[string]MockAttachment{},
+		Failures:        map[string][]int{},
+		FailuresSeen:    map[string]int{},
 	}
 	m.Srv = httptest.NewServer(http.HandlerFunc(m.serve))
 	t.Cleanup(m.Srv.Close)
@@ -326,6 +332,9 @@ func (m *MockServer) serve(w http.ResponseWriter, r *http.Request) {
 				"revisedDate": "2024-01-0" + strconv.Itoa(i+1) + "T10:00:00Z",
 				"fields":      u,
 				"url":         fmt.Sprintf("%s/_apis/wit/workItems/%d/updates/%d", m.Srv.URL, id, i+1),
+			}
+			if rels, ok := m.UpdateRelations[id][i]; ok {
+				entry["relations"] = rels
 			}
 			values = append(values, entry)
 		}

@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -21,10 +22,35 @@ import (
 
 	"github.com/babashunsuke/azure-devops-mcp/internal/auth"
 	"github.com/babashunsuke/azure-devops-mcp/internal/logging"
+	"github.com/babashunsuke/azure-devops-mcp/internal/pat"
 )
 
-// Version is the server version reported to MCP clients.
-const Version = "1.0.0"
+// Version is the server version reported to MCP clients when the binary was
+// built without -X main.version. Release builds override it with
+// mcp.SetVersion (see cmd/azure-devops-mcp/main.go).
+const DefaultVersion = "1.0.0"
+
+var (
+	versionMu sync.RWMutex
+	version   = DefaultVersion
+)
+
+// Version returns the version reported to MCP clients and /healthz.
+func Version() string {
+	versionMu.RLock()
+	defer versionMu.RUnlock()
+	return version
+}
+
+// SetVersion overrides the reported version (build metadata).
+func SetVersion(v string) {
+	if strings.TrimSpace(v) == "" {
+		return
+	}
+	versionMu.Lock()
+	version = v
+	versionMu.Unlock()
+}
 
 // Instructions describes the server to MCP clients. It is written to help
 // small local models choose the right tool.
@@ -51,7 +77,7 @@ func NewServer(svc *Service, logger *slog.Logger) *Server {
 	s := mcp.NewServer(&mcp.Implementation{
 		Name:    "azure-devops-mcp",
 		Title:   "Azure DevOps read-only context server",
-		Version: Version,
+		Version: Version(),
 	}, &mcp.ServerOptions{
 		Instructions: Instructions,
 		Logger:       logger,
@@ -97,6 +123,26 @@ func registerTools(s *mcp.Server, svc *Service, logger *slog.Logger) {
 	decode := func(args json.RawMessage, dst any) error {
 		return decodeArgs(args, dst)
 	}
+	addTool(s, svc, &mcp.Tool{
+		Name:        "get_pat_status",
+		Title:       "Get PAT status",
+		Description: "Read local PAT registration and operator-supplied expiration metadata. Does not return credentials or verify remote validity.",
+		InputSchema: inputSchemaFor(struct{}{}),
+		Annotations: readOnly("Get PAT status"),
+	}, wrap("get_pat_status", func(ctx context.Context, args json.RawMessage) (any, string, error) {
+		var in struct{}
+		if err := decode(args, &in); err != nil {
+			return nil, "", err
+		}
+		if svc.PATMetadataFile == "" {
+			return jsonResult(pat.Status{State: "unmanaged"}), "", nil
+		}
+		status, err := pat.ReadStatus(svc.PATMetadataFile, svc.now())
+		if err != nil {
+			return nil, "", err
+		}
+		return jsonResult(status), "", nil
+	}))
 
 	// get_work_item
 	addTool(s, svc, &mcp.Tool{
@@ -113,12 +159,13 @@ func registerTools(s *mcp.Server, svc *Service, logger *slog.Logger) {
 		if in.ID <= 0 {
 			return nil, "", errors.New("id must be a positive integer")
 		}
-		_, md, err := svc.GetWorkItem(ctx, in)
+		// One fetch serves both formats: calling GetWorkItem twice would double
+		// the API usage and could return inconsistent data.
+		detail, md, err := svc.GetWorkItem(ctx, in)
 		if err != nil {
 			return nil, "", err
 		}
 		if normalizeFormat(in.OutputFormat) == "json" {
-			detail, _, _ := svc.GetWorkItem(ctx, in)
 			return jsonResult(detail), md, nil
 		}
 		return textResult(md), md, nil
@@ -485,7 +532,7 @@ func (s *Server) NewHTTPHandler(opts HTTPOptions) (http.Handler, error) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"status":"ok","service":"azure-devops-mcp","version":"` + Version + `"}`))
+		_, _ = w.Write([]byte(`{"status":"ok","service":"azure-devops-mcp","version":"` + Version() + `"}`))
 	})
 	mux.Handle(endpoint, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Origin validation (DNS rebinding / CSRF style protection).

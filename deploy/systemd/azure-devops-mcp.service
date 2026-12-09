@@ -10,12 +10,14 @@ User=azuredevops-mcp
 Group=azuredevops-mcp
 WorkingDirectory=/opt/azure-devops-mcp
 
-# Secrets live in this file (mode 0600, owned by the service user):
+# Connection and MCP access settings live in this file (mode 0600):
 #   AZURE_DEVOPS_ORGANIZATION=...
 #   AZURE_DEVOPS_PROJECT=...
-#   AZURE_DEVOPS_PAT=...
 #   MCP_AUTH_TOKEN=...
 EnvironmentFile=/etc/azure-devops-mcp/azure-devops-mcp.env
+LoadCredentialEncrypted=azure-devops-pat:/etc/credstore.encrypted/azure-devops-pat.cred
+Environment=AZURE_DEVOPS_PAT_METADATA_FILE=/var/lib/azure-devops-mcp/pat/current/metadata.json
+LimitCORE=0
 
 # Non-secret settings.
 Environment=MCP_TRANSPORT=http

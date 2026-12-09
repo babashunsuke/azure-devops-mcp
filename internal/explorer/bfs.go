@@ -258,6 +258,7 @@ func Explore(ctx context.Context, src WorkItemSource, opts Options) (*Result, er
 		}
 		// Apply the item limit (the root already counts as fetched).
 		var toFetch []int
+		requested := make(map[int]bool, len(candidates))
 		limitHit := false
 		for _, c := range candidates {
 			if res.Fetched+len(toFetch) >= opts.MaxItems {
@@ -266,6 +267,7 @@ func Explore(ctx context.Context, src WorkItemSource, opts Options) (*Result, er
 				continue
 			}
 			toFetch = append(toFetch, c.id)
+			requested[c.id] = true
 		}
 		if limitHit {
 			res.Warnings = append(res.Warnings, fmt.Sprintf("max_items (%d) reached at depth %d: %d discovered work item(s) were not fetched", opts.MaxItems, depth+1, len(res.Graph.ItemLimited)))
@@ -286,6 +288,11 @@ func Explore(ctx context.Context, src WorkItemSource, opts Options) (*Result, er
 		var next []*Node
 		fetchedThisLevel := 0
 		for _, c := range candidates {
+			if !requested[c.id] {
+				// Skipped because max_items was reached: this is reported in
+				// ItemLimited, not as a failure.
+				continue
+			}
 			wi, ok := items[c.id]
 			if !ok {
 				reason := "work item was not returned by the API"
