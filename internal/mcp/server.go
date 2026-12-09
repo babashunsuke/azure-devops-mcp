@@ -22,6 +22,7 @@ import (
 
 	"github.com/babashunsuke/azure-devops-mcp/internal/auth"
 	"github.com/babashunsuke/azure-devops-mcp/internal/logging"
+	"github.com/babashunsuke/azure-devops-mcp/internal/pat"
 )
 
 // Version is the server version reported to MCP clients when the binary was
@@ -122,6 +123,26 @@ func registerTools(s *mcp.Server, svc *Service, logger *slog.Logger) {
 	decode := func(args json.RawMessage, dst any) error {
 		return decodeArgs(args, dst)
 	}
+	addTool(s, svc, &mcp.Tool{
+		Name:        "get_pat_status",
+		Title:       "Get PAT status",
+		Description: "Read local PAT registration and operator-supplied expiration metadata. Does not return credentials or verify remote validity.",
+		InputSchema: inputSchemaFor(struct{}{}),
+		Annotations: readOnly("Get PAT status"),
+	}, wrap("get_pat_status", func(ctx context.Context, args json.RawMessage) (any, string, error) {
+		var in struct{}
+		if err := decode(args, &in); err != nil {
+			return nil, "", err
+		}
+		if svc.PATMetadataFile == "" {
+			return jsonResult(pat.Status{State: "unmanaged"}), "", nil
+		}
+		status, err := pat.ReadStatus(svc.PATMetadataFile, svc.now())
+		if err != nil {
+			return nil, "", err
+		}
+		return jsonResult(status), "", nil
+	}))
 
 	// get_work_item
 	addTool(s, svc, &mcp.Tool{

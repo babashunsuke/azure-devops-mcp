@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -216,6 +217,7 @@ func TestToolsList(t *testing.T) {
 		t.Fatalf("ListTools: %v", err)
 	}
 	want := []string{
+		"get_pat_status",
 		"get_work_item", "get_related_work_items", "get_work_item_tree",
 		"get_work_item_comments", "get_work_item_history", "get_work_item_attachments",
 		"search_work_items", "export_work_item_context",
@@ -237,6 +239,34 @@ func TestToolsList(t *testing.T) {
 	}
 	if len(res.Tools) != len(want) {
 		t.Errorf("tools = %d, want %d", len(res.Tools), len(want))
+	}
+}
+
+func TestPATStatusDoesNotExposeCredentials(t *testing.T) {
+	ado := newMockADO(t)
+	svc := newService(t, ado)
+	path := filepath.Join(t.TempDir(), "metadata.json")
+	data := `{"registered_at":"2024-04-01T00:00:00Z","expires_at":"2024-05-03T00:00:00Z","pat":"SENSITIVE"}`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	svc.PATMetadataFile = path
+	cs := connectInMemory(t, mcp.NewServer(svc, silentLogger()))
+	res := callTool(t, cs, "get_pat_status", map[string]any{})
+	b, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.IsError || strings.Contains(string(b), "SENSITIVE") || !strings.Contains(string(b), "expiring") {
+		t.Fatalf("unexpected status: %s", b)
+	}
+	if err := os.WriteFile(path, []byte(`SENSITIVE invalid metadata`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	res = callTool(t, cs, "get_pat_status", map[string]any{})
+	b, _ = json.Marshal(res)
+	if !res.IsError || strings.Contains(string(b), "SENSITIVE") {
+		t.Fatalf("invalid metadata leaked or accepted: %s", b)
 	}
 }
 

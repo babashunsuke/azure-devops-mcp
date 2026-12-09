@@ -68,6 +68,7 @@ Azure DevOps 上の開発コンテキスト（要求・不具合・議論・試�
 | `get_work_item_attachments` | 添付ファイル情報取得（任意でテキスト内容） |
 | `search_work_items` | WIQL による検索 |
 | `export_work_item_context` | **中心ツール**。関連情報を一括で 1 つのドキュメントに出力 |
+| `get_pat_status` | ローカルのPAT登録・期限情報の確認（PAT本体は返さない） |
 
 ---
 
@@ -153,7 +154,7 @@ azure-devops-mcp/
 ### 必要環境
 
 - Go 1.26 以上（`go.mod` は go 1.26）
-- Linux（amd64 / arm64）。ビルドは macOS/Windows でも可能
+- Linux（amd64 / arm64）。PAT管理はLinux/systemd向けです
 
 ### ビルド
 
@@ -186,6 +187,11 @@ go vet ./...
 
 ## 4. Azure DevOps PAT の設定
 
+systemdで運用する場合は、`azdo-pat`による暗号化credentialの登録を使用してください。
+手動での登録・更新・復旧、`get_pat_status`、期限通知の設定は
+[PAT運用手順](docs/PAT_OPERATIONS.md)を参照してください。
+以下の環境変数方式は従来のstdio・Docker向けです。
+
 1. https://dev.azure.com/{organization}/_usersSettings/tokens を開く
 2. **New Token** で作成
 3. **Scopes**: `Work Items` → **Read** のみを選択（最小権限）
@@ -210,7 +216,9 @@ go vet ./...
 |---|---|---|
 | `AZURE_DEVOPS_ORGANIZATION` | （必須） | 組織名 |
 | `AZURE_DEVOPS_PROJECT` | 空 | 既定プロジェクト |
-| `AZURE_DEVOPS_PAT` | （必須） | PAT |
+| `AZURE_DEVOPS_PAT` | 空 | 従来方式のPAT指定。systemd credential使用時は設定しない |
+| `AZURE_DEVOPS_PAT_CREDENTIAL_FILE` | 空 | PAT credentialファイル。設定時は従来のPAT指定と併用不可 |
+| `AZURE_DEVOPS_PAT_METADATA_FILE` | 空 | `get_pat_status`用の秘密を含まないメタデータ |
 | `AZURE_DEVOPS_BASE_URL` | `https://dev.azure.com` | 接続先（テスト用） |
 | `ALLOWED_PROJECTS` | 空（制限なし） | アクセス許可プロジェクト（カンマ区切り） |
 | `MCP_TRANSPORT` | `stdio` | `stdio` または `http` |
@@ -704,14 +712,11 @@ make docker-multiarch   # docker buildx build --platform linux/amd64,linux/arm64
 ## 12. systemd での運用
 
 ```bash
-sudo useradd --system --no-create-home --shell /usr/sbin/nologin azuredevops-mcp
-sudo mkdir -p /opt/azure-devops-mcp /etc/azure-devops-mcp
-sudo install -m 0755 dist/azure-devops-mcp-linux-amd64 /opt/azure-devops-mcp/azure-devops-mcp
-sudo install -m 0600 -o azuredevops-mcp -g azuredevops-mcp \
-  deploy/systemd/azure-devops-mcp.env.example /etc/azure-devops-mcp/azure-devops-mcp.env
+make build
+sudo sh deploy/install.sh
+sudo editor /etc/azure-devops-mcp/pat.yaml
 sudo editor /etc/azure-devops-mcp/azure-devops-mcp.env
-sudo install -m 0644 deploy/systemd/azure-devops-mcp.service /etc/systemd/system/
-sudo systemctl daemon-reload
+sudo /opt/azure-devops-mcp/azdo-pat register -expires '2027-03-01T00:00:00Z'
 sudo systemctl enable --now azure-devops-mcp
 sudo systemctl status azure-devops-mcp
 journalctl -u azure-devops-mcp -f
@@ -719,6 +724,8 @@ journalctl -u azure-devops-mcp -f
 
 ユニットは `NoNewPrivileges`, `ProtectSystem=strict`, `PrivateTmp` 等でハードニングし、
 SIGTERM で graceful shutdown します。
+PATは`LoadCredentialEncrypted`で渡します。既存の`AZURE_DEVOPS_PAT`は環境ファイルから削除してください。
+更新・復旧と任意の定期期限チェックは[PAT運用手順](docs/PAT_OPERATIONS.md)を参照してください。
 
 ---
 

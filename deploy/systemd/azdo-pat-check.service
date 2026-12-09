@@ -1,0 +1,17 @@
+[Unit]
+Description=Check Azure DevOps PAT expiration metadata
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/opt/azure-devops-mcp/azdo-pat check -config /etc/azure-devops-mcp/pat.yaml
+LimitCORE=0
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ReadWritePaths=/var/lib/azure-devops-mcp/pat
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

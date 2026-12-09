@@ -131,7 +131,8 @@ type ExportWorkItemContextInput struct {
 // Service executes tool logic. It is independent from the MCP transport so it
 // can be unit tested directly.
 type Service struct {
-	Client *azuredevops.Client
+	Client          *azuredevops.Client
+	PATMetadataFile string
 	// Defaults from configuration.
 	MaxDepth           int
 	MaxItems           int

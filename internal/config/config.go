@@ -27,9 +27,11 @@ const (
 // Config is the complete runtime configuration.
 type Config struct {
 	// Azure DevOps connection settings.
-	Organization string `yaml:"organization"`
-	Project      string `yaml:"project"`
-	PAT          string `yaml:"pat"`
+	Organization      string `yaml:"organization"`
+	Project           string `yaml:"project"`
+	PAT               string `yaml:"pat"`
+	PATCredentialFile string `yaml:"pat_credential_file"`
+	PATMetadataFile   string `yaml:"pat_metadata_file"`
 	// BaseURL overrides the Azure DevOps base URL (tests / Azure DevOps Server).
 	BaseURL string `yaml:"base_url"`
 	// AllowedProjects limits which projects may be queried. Empty means "any
@@ -145,6 +147,8 @@ func applyEnv(cfg *Config) error {
 	setStr(&cfg.Organization, "AZURE_DEVOPS_ORGANIZATION")
 	setStr(&cfg.Project, "AZURE_DEVOPS_PROJECT")
 	setStr(&cfg.PAT, "AZURE_DEVOPS_PAT")
+	setStr(&cfg.PATCredentialFile, "AZURE_DEVOPS_PAT_CREDENTIAL_FILE")
+	setStr(&cfg.PATMetadataFile, "AZURE_DEVOPS_PAT_METADATA_FILE")
 	setStr(&cfg.BaseURL, "AZURE_DEVOPS_BASE_URL")
 	setStr(&cfg.ListenAddress, "MCP_LISTEN_ADDRESS")
 	setStr(&cfg.Endpoint, "MCP_ENDPOINT")
