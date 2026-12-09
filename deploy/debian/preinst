@@ -1,0 +1,19 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+    install|upgrade)
+        # A local /etc unit shadows the package's /usr/lib unit. Do not
+        # silently keep executing the old binaries from the manual installer.
+        for unit in azure-devops-mcp.service azdo-pat-check.service azdo-pat-check.timer; do
+            if [ -f "/etc/systemd/system/$unit" ] && \
+               grep -qF '/opt/azure-devops-mcp/' "/etc/systemd/system/$unit"; then
+                echo "Manual-install unit found: /etc/systemd/system/$unit" >&2
+                echo 'Back up and migrate the local units before installing the deb.' >&2
+                echo 'See docs/DEBIAN_PACKAGE.md: migration from deploy/install.sh.' >&2
+                exit 1
+            fi
+        done
+        ;;
+esac
+exit 0

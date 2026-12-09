@@ -4,8 +4,11 @@ VERSION     ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo 
 LDFLAGS     := -s -w -X main.version=$(VERSION)
 GO          ?= go
 DIST        := dist
+DEB_ARCH    ?= $(shell dpkg --print-architecture 2>/dev/null || echo amd64)
+DEB_VERSION ?=
 
 .PHONY: all build build-linux-amd64 build-linux-arm64 test test-race vet fmt tidy lint clean docker docker-multiarch run-http run-stdio
+.PHONY: deb deb-amd64 deb-arm64 deb-all check-deb
 
 all: fmt vet test build
 
@@ -20,6 +23,23 @@ build-linux-amd64:
 build-linux-arm64:
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(DIST)/$(BINARY)-linux-arm64 $(CMD)
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build -trimpath -o $(DIST)/azdo-pat-linux-arm64 ./cmd/azdo-pat
+
+# Rootless local Debian packages. DEB_VERSION is optional (development version
+# by default); use e.g. make deb DEB_VERSION=1.1.0-1 for a release build.
+deb:
+	GO="$(GO)" sh scripts/build-deb.sh --arch "$(DEB_ARCH)" --version "$(DEB_VERSION)" --output "$(DIST)"
+
+deb-amd64:
+	$(MAKE) deb DEB_ARCH=amd64
+
+deb-arm64:
+	$(MAKE) deb DEB_ARCH=arm64
+
+deb-all: deb-amd64 deb-arm64
+
+# Check package metadata, ELF architectures, permissions and packaged scripts.
+check-deb: deb-all
+	python3 scripts/check-deb.py "$(DIST)"/azure-devops-mcp_*.deb
 
 test:
 	$(GO) test ./...

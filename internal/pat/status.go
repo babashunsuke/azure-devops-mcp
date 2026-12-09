@@ -11,8 +11,10 @@ import (
 
 // Metadata contains no token or token-derived identifier.
 type Metadata struct {
-	RegisteredAt time.Time `json:"registered_at"`
-	ExpiresAt    time.Time `json:"expires_at"`
+	SchemaVersion int       `json:"schema_version,omitempty"`
+	Generation    string    `json:"generation,omitempty"`
+	RegisteredAt  time.Time `json:"registered_at"`
+	ExpiresAt     time.Time `json:"expires_at"`
 }
 
 // Status is safe to expose through MCP. Expiration is operator supplied,
@@ -20,9 +22,13 @@ type Metadata struct {
 type Status struct {
 	Managed bool `json:"managed"`
 	Metadata
-	State            string `json:"state"`
-	DaysRemaining    int    `json:"days_remaining"`
-	ExpirationSource string `json:"expiration_source"`
+	State             string             `json:"state"`
+	DaysRemaining     int                `json:"days_remaining"`
+	ExpirationSource  string             `json:"expiration_source"`
+	LoadedGeneration  string             `json:"loaded_generation,omitempty"`
+	GenerationMatches *bool              `json:"generation_matches,omitempty"`
+	RemoteVerifiedAt  *time.Time         `json:"remote_verified_at,omitempty"`
+	Activation        *ActivationJournal `json:"activation,omitempty"`
 }
 
 func ReadStatus(path string, now time.Time) (Status, error) {
@@ -33,6 +39,9 @@ func ReadStatus(path string, now time.Time) (Status, error) {
 	var m Metadata
 	if json.Unmarshal(b, &m) != nil || m.RegisteredAt.IsZero() || m.ExpiresAt.IsZero() {
 		return Status{}, errors.New("invalid PAT metadata")
+	}
+	if (m.Generation != "" && !validID(m.Generation)) || (m.SchemaVersion != 0 && m.SchemaVersion != 2) {
+		return Status{}, errors.New("invalid PAT metadata identity")
 	}
 	d := m.ExpiresAt.Sub(now)
 	s := Status{Managed: true, Metadata: m, State: "valid", DaysRemaining: int(d.Hours() / 24), ExpirationSource: "operator"}

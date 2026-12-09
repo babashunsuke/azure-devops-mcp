@@ -1,0 +1,42 @@
+azure-devops-mcp (local Debian/Ubuntu package)
+============================================
+
+Supported architectures: amd64, arm64.
+Runtime: systemd >= 252; PAT storage additionally requires a usable TPM2.
+Go is only required on the build machine, not on the installed host.
+
+Executables:
+  /usr/bin/azure-devops-mcp
+  /usr/bin/azdo-pat
+Configuration (dpkg conffiles):
+  /etc/azure-devops-mcp/azure-devops-mcp.env  (0600)
+  /etc/azure-devops-mcp/pat.yaml              (0600)
+  /etc/azure-devops-mcp/activation.yaml       (0644, enabled: false)
+Persistent credentials and journals:
+  /var/lib/azure-devops-mcp/pat/
+
+No services or timers are automatically started or enabled. Upgrades do not
+restart a running MCP process. Configure the organization/project and MCP
+client bearer token, register a PAT interactively, then start the service:
+
+  sudo editor /etc/azure-devops-mcp/azure-devops-mcp.env
+  sudo editor /etc/azure-devops-mcp/pat.yaml
+  sudo azdo-pat register -expires '2027-03-01T00:00:00Z'
+  sudo systemctl enable --now azure-devops-mcp.service
+
+After an upgrade, restart manually after reviewing any conffile changes:
+
+  sudo systemctl restart azure-devops-mcp.service
+
+Removal stops services and retains configuration. Purge removes dpkg conffiles
+and the default credential symlink, but intentionally retains encrypted PATs,
+recovery journals and the service account. It never revokes remote PATs.
+
+Before switching from deploy/install.sh, stop the old services and back up
+the local units in /etc/systemd/system. These shadow packaged units and may
+continue executing old /opt binaries. See docs/DEBIAN_PACKAGE.md for migration.
+
+PAT registration, first-stage activation, rollback and recovery:
+  /usr/share/doc/azure-devops-mcp/docs/PAT_OPERATIONS.md
+Build, install, upgrade, removal and migration details:
+  /usr/share/doc/azure-devops-mcp/docs/DEBIAN_PACKAGE.md

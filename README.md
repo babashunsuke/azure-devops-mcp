@@ -183,6 +183,18 @@ go test -race ./...
 go vet ./...
 ```
 
+### Debian／Ubuntuパッケージ
+
+```sh
+make deb                         # 現在の環境向け .deb と SHA256
+make deb-all                     # amd64 / arm64
+make deb-all DEB_VERSION=1.1.0-1  # バージョンを指定する例
+make check-deb DEB_VERSION=1.1.0-1
+```
+
+生成先は`dist/`です。インストール先にGoは不要で、サービス・timerは自動起動しません。
+導入・更新・手動インストールからの移行は[debパッケージ手順](docs/DEBIAN_PACKAGE.md)を参照してください。
+
 ---
 
 ## 4. Azure DevOps PAT の設定
@@ -190,6 +202,7 @@ go vet ./...
 systemdで運用する場合は、`azdo-pat`による暗号化credentialの登録を使用してください。
 手動での登録・更新・復旧、`get_pat_status`、期限通知の設定は
 [PAT運用手順](docs/PAT_OPERATIONS.md)を参照してください。
+第1段階の`azdo-pat update --activate`では、手動発行した新PATへの切替・MCP再起動・稼働確認・失敗時の復旧を実行できます。PATの発行と旧PATの失効は手動です。
 以下の環境変数方式は従来のstdio・Docker向けです。
 
 1. https://dev.azure.com/{organization}/_usersSettings/tokens を開く

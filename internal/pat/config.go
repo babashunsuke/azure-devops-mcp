@@ -17,10 +17,11 @@ import (
 )
 
 type Config struct {
-	Organization string `yaml:"organization"`
-	Project      string `yaml:"project"`
-	StoreDir     string `yaml:"store_dir"`
-	Notification struct {
+	Organization         string `yaml:"organization"`
+	Project              string `yaml:"project"`
+	StoreDir             string `yaml:"store_dir"`
+	ActivationConfigFile string `yaml:"activation_config_file"`
+	Notification         struct {
 		Method     string `yaml:"method"`
 		WebhookURL string `yaml:"webhook_url"`
 	} `yaml:"notification"`

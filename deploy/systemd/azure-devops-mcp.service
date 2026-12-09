@@ -17,6 +17,9 @@ WorkingDirectory=/opt/azure-devops-mcp
 EnvironmentFile=/etc/azure-devops-mcp/azure-devops-mcp.env
 LoadCredentialEncrypted=azure-devops-pat:/etc/credstore.encrypted/azure-devops-pat.cred
 Environment=AZURE_DEVOPS_PAT_METADATA_FILE=/var/lib/azure-devops-mcp/pat/current/metadata.json
+Environment=AZURE_DEVOPS_PAT_ACTIVATION_CONFIG_FILE=/etc/azure-devops-mcp/activation.yaml
+RuntimeDirectory=azure-devops-mcp
+RuntimeDirectoryMode=0700
 LimitCORE=0
 
 # Non-secret settings.
@@ -49,8 +52,8 @@ RestrictSUIDSGID=true
 LockPersonality=true
 MemoryDenyWriteExecute=true
 SystemCallArchitectures=native
-# The service only reads its environment and writes logs to the journal.
-ReadWritePaths=/dev/null
+# The private control socket is not exposed on the public HTTP listener.
+ReadWritePaths=/dev/null /run/azure-devops-mcp
 
 [Install]
 WantedBy=multi-user.target

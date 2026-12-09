@@ -1,0 +1,22 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+    purge)
+        if command -v deb-systemd-helper >/dev/null 2>&1; then
+            deb-systemd-helper purge azure-devops-mcp.service azdo-pat-check.service azdo-pat-check.timer >/dev/null || true
+            deb-systemd-helper unmask azure-devops-mcp.service azdo-pat-check.service azdo-pat-check.timer >/dev/null || true
+        fi
+        credential=/etc/credstore.encrypted/azure-devops-pat.cred
+        if [ -L "$credential" ] && \
+           [ "$(readlink "$credential")" = /var/lib/azure-devops-mcp/pat/current/pat.cred ]; then
+            rm -f -- "$credential"
+        fi
+        # Retain PAT generations, recovery journals and the service account.
+        # dpkg removes conffiles; credential data requires explicit disposal.
+        ;;
+esac
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload || true
+fi
+exit 0

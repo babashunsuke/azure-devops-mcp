@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -107,6 +106,9 @@ func (s Store) metadata(id string) (generation, error) {
 	if err != nil || json.Unmarshal(b, &g) != nil || g.RegisteredAt.IsZero() || g.ExpiresAt.IsZero() || (g.Previous != "" && !validID(g.Previous)) {
 		return g, errors.New("invalid PAT generation metadata")
 	}
+	if (g.SchemaVersion != 0 && g.SchemaVersion != 2) || (g.SchemaVersion == 2 && g.Generation != id) || (g.SchemaVersion == 0 && g.Generation != "") {
+		return g, errors.New("invalid PAT generation identity")
+	}
 	return g, nil
 }
 func (s Store) Status(now time.Time) (Status, error) {
@@ -127,12 +129,27 @@ func (s Store) token(ctx context.Context, id string) ([]byte, error) {
 	if err != nil {
 		return nil, errors.New("cannot read encrypted PAT")
 	}
-	return s.Cryptor.Decrypt(ctx, b)
+	plain, err := s.Cryptor.Decrypt(ctx, b)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(plain)
+	c, err := decodeCredential(plain)
+	if err != nil {
+		return nil, err
+	}
+	if c.Generation != "" && c.Generation != id {
+		return nil, errors.New("PAT credential generation mismatch")
+	}
+	return []byte(c.Token), nil
 }
 
 // Install must be called inside WithLock. It preserves the old generation;
 // validation must succeed before any credential pointer is changed.
 func (s Store) Install(ctx context.Context, secret []byte, expires, now time.Time, update bool, validate func(context.Context, []byte) error) error {
+	if err := s.RequireIdle(); err != nil {
+		return err
+	}
 	old, err := s.current()
 	if err != nil {
 		return err
@@ -146,52 +163,103 @@ func (s Store) Install(ctx context.Context, secret []byte, expires, now time.Tim
 	if !expires.After(now) {
 		return errors.New("expiration must be in the future")
 	}
-	if err = validate(ctx, secret); err != nil {
-		return err
-	}
-	encrypted, err := s.Cryptor.Encrypt(ctx, secret)
+	id, err := s.Prepare(ctx, secret, Metadata{RegisteredAt: now.UTC(), ExpiresAt: expires.UTC()}, old, validate)
 	if err != nil {
-		return err
-	}
-	// Verify that this host can decrypt the new credential before switching.
-	plain, err := s.Cryptor.Decrypt(ctx, encrypted)
-	if err != nil {
-		return err
-	}
-	match := bytes.Equal(plain, secret)
-	clear(plain)
-	if !match {
-		return errors.New("credential round-trip verification failed")
-	}
-	var random [16]byte
-	if _, err = rand.Read(random[:]); err != nil {
-		return errors.New("cannot allocate PAT generation")
-	}
-	id := hex.EncodeToString(random[:])
-	dir := filepath.Join(s.Root, id)
-	if err = os.Mkdir(dir, 0755); err != nil {
-		return errors.New("cannot create PAT generation")
-	}
-	if err = os.Chmod(dir, 0755); err != nil {
-		return errors.New("cannot set PAT directory permissions")
-	}
-	// Incomplete generations are intentionally harmless: current is unchanged.
-	if err = writeSync(filepath.Join(dir, "pat.cred"), encrypted, 0600); err != nil {
-		return err
-	}
-	b, _ := json.MarshalIndent(generation{Metadata: Metadata{RegisteredAt: now.UTC(), ExpiresAt: expires.UTC()}, Previous: old}, "", "  ")
-	if err = writeSync(filepath.Join(dir, "metadata.json"), b, 0644); err != nil {
-		return err
-	}
-	if err = syncDir(dir); err != nil {
 		return err
 	}
 	return s.activate(id)
 }
 
+// Prepare persists an immutable version 2 generation without activating it.
+// The caller holds WithLock and checks expiration appropriate to its operation.
+func (s Store) Prepare(ctx context.Context, secret []byte, metadata Metadata, previous string, validate func(context.Context, []byte) error) (string, error) {
+	if previous != "" && !validID(previous) {
+		return "", errors.New("invalid previous PAT generation")
+	}
+	if err := validate(ctx, secret); err != nil {
+		return "", err
+	}
+	id, err := randomID()
+	if err != nil {
+		return "", err
+	}
+	payload, err := json.Marshal(credentialEnvelope{Version: 2, Generation: id, PAT: string(secret)})
+	if err != nil {
+		return "", errors.New("cannot encode PAT credential")
+	}
+	defer clear(payload)
+	encrypted, err := s.Cryptor.Encrypt(ctx, payload)
+	if err != nil {
+		return "", err
+	}
+	// Verify that this host can decrypt the new credential before switching.
+	plain, err := s.Cryptor.Decrypt(ctx, encrypted)
+	if err != nil {
+		return "", err
+	}
+	match := bytes.Equal(plain, payload)
+	clear(plain)
+	if !match {
+		return "", errors.New("credential round-trip verification failed")
+	}
+	dir := filepath.Join(s.Root, id)
+	if err = os.Mkdir(dir, 0755); err != nil {
+		return "", errors.New("cannot create PAT generation")
+	}
+	if err = os.Chmod(dir, 0755); err != nil {
+		return "", errors.New("cannot set PAT directory permissions")
+	}
+	// Incomplete generations are intentionally harmless: current is unchanged.
+	if err = writeSync(filepath.Join(dir, "pat.cred"), encrypted, 0600); err != nil {
+		return "", err
+	}
+	metadata.SchemaVersion = 2
+	metadata.Generation = id
+	b, _ := json.MarshalIndent(generation{Metadata: metadata, Previous: previous}, "", "  ")
+	if err = writeSync(filepath.Join(dir, "metadata.json"), b, 0644); err != nil {
+		return "", err
+	}
+	if err = syncDir(dir); err != nil {
+		return "", err
+	}
+	if err = syncDir(s.Root); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func randomID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", errors.New("cannot allocate PAT operation identifier")
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+// versioned creates a recoverable copy of a legacy credential, without
+// modifying the original generation or changing current.
+func (s Store) versioned(ctx context.Context, id string) (string, error) {
+	m, err := s.metadata(id)
+	if err != nil {
+		return "", err
+	}
+	if m.SchemaVersion == 2 && m.Generation == id {
+		return id, nil
+	}
+	secret, err := s.token(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	defer clear(secret)
+	return s.Prepare(ctx, secret, m.Metadata, m.Previous, func(context.Context, []byte) error { return nil })
+}
+
 // Rollback validates the previous PAT again, since local expiration cannot
 // detect revocation in Azure DevOps. It never revokes either token.
 func (s Store) Rollback(ctx context.Context, now time.Time, validate func(context.Context, []byte) error) error {
+	if err := s.RequireIdle(); err != nil {
+		return err
+	}
 	id, err := s.current()
 	if err != nil {
 		return err
@@ -203,6 +271,9 @@ func (s Store) Rollback(ctx context.Context, now time.Time, validate func(contex
 	prev, err := s.metadata(g.Previous)
 	if err != nil {
 		return errors.New("no previous PAT generation available")
+	}
+	if err = s.requireNotRetired(g.Previous); err != nil {
+		return err
 	}
 	if !prev.ExpiresAt.After(now) {
 		return errors.New("previous PAT has expired")
@@ -288,20 +359,4 @@ func Prompt(ctx context.Context) ([]byte, error) {
 		return nil, errors.New("invalid PAT input")
 	}
 	return secret, nil
-}
-
-// ReadCredential reads the plaintext credential provided by systemd, with a
-// small bound. It never reads an encrypted store directly in the MCP process.
-func ReadCredential(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", errors.New("cannot read PAT credential")
-	}
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, 1025))
-	defer clear(b)
-	if err != nil || len(b) > 1024 {
-		return "", errors.New("invalid PAT credential")
-	}
-	return strings.TrimSpace(string(b)), nil
 }

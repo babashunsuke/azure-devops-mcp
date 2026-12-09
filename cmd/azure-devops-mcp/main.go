@@ -77,14 +77,18 @@ func run() error {
 	if credentialDir := os.Getenv("CREDENTIALS_DIRECTORY"); credentialPath == "" && credentialDir != "" {
 		credentialPath = filepath.Join(credentialDir, pat.CredentialName)
 	}
+	loadedGeneration := ""
 	if credentialPath != "" {
 		if cfg.PAT != "" {
 			return errors.New("PAT credential file and legacy PAT configuration cannot be combined")
 		}
-		cfg.PAT, err = pat.ReadCredential(credentialPath)
+		var loaded pat.LoadedCredential
+		loaded, err = pat.ReadLoadedCredential(credentialPath)
 		if err != nil {
 			return err
 		}
+		cfg.PAT = loaded.Token
+		loadedGeneration = loaded.Generation
 	}
 	provider, err := auth.NewPATProvider(cfg.PAT)
 	if err != nil {
@@ -107,6 +111,10 @@ func run() error {
 		return err
 	}
 
+	runtime, err := activationRuntime(cfg, client, loadedGeneration)
+	if err != nil {
+		return err
+	}
 	svc := &mcp.Service{
 		Client:             client,
 		MaxDepth:           cfg.MaxDepth,
@@ -116,6 +124,7 @@ func run() error {
 		MaxConcurrency:     cfg.MaxConcurrency,
 		ToolTimeout:        cfg.ToolTimeout,
 		PATMetadataFile:    cfg.PATMetadataFile,
+		PATRuntime:         runtime,
 	}
 	server := mcp.NewServer(svc, logger)
 
@@ -166,6 +175,14 @@ func serveHTTP(ctx context.Context, cfg config.Config, server *mcp.Server, logge
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", cfg.ListenAddress, err)
 	}
+	defer ln.Close()
+	if runtime := server.Service.PATRuntime; runtime.ControlEnabled() {
+		stop, err := pat.StartControl(ctx, pat.ControlSocket, runtime)
+		if err != nil {
+			return err
+		}
+		defer stop()
+	}
 	srv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: cfg.ReadHeaderTimeout,
@@ -196,6 +213,28 @@ func serveHTTP(ctx context.Context, cfg config.Config, server *mcp.Server, logge
 		logger.Info("server stopped gracefully")
 		return nil
 	}
+}
+
+func activationRuntime(cfg config.Config, client *azuredevops.Client, generation string) (*pat.Runtime, error) {
+	if cfg.PATActivationConfigFile == "" {
+		return pat.NewRuntime(generation, "", nil)
+	}
+	settings, err := pat.LoadActivationConfig(cfg.PATActivationConfigFile)
+	if err != nil {
+		return nil, err
+	}
+	if !settings.Enabled {
+		return pat.NewRuntime(generation, "", nil)
+	}
+	if settings.Organization != cfg.Organization || cfg.Transport != config.TransportHTTP {
+		return nil, errors.New("activation requires HTTP transport and matching organization settings")
+	}
+	for _, probe := range settings.Probes {
+		if _, err = client.ResolveProject(probe.Project); err != nil {
+			return nil, errors.New("activation probe project is not allowed by MCP configuration")
+		}
+	}
+	return pat.NewRuntime(generation, settings.ConfigID(cfg.BaseURL), func(ctx context.Context) error { return pat.VerifyProbes(ctx, client, settings.Probes) })
 }
 
 func envOr(key, def string) string {

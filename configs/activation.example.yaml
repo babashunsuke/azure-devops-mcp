@@ -1,0 +1,11 @@
+# Shared by azdo-pat and the MCP process. Root-owned, mode 0644; no secrets.
+# Set organization and probes, then enable and restart MCP before --activate.
+enabled: false
+organization: your-organization
+probes:
+  - project: your-project
+    work_item_id: 12345
+restart_timeout: 60s
+verify_timeout: 120s
+verify_interval: 10s
+operation_timeout: 5m
