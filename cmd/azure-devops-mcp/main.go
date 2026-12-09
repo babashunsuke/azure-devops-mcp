@@ -176,6 +176,11 @@ func serveHTTP(ctx context.Context, cfg config.Config, server *mcp.Server, logge
 		return fmt.Errorf("listen on %s: %w", cfg.ListenAddress, err)
 	}
 	defer ln.Close()
+
+	// Tell the service manager we are ready and put the PAT state on the
+	// Status= line that "systemctl status" prints. A failure here must not stop
+	// the server: the same findings are also in the journal.
+	announceReady(logger, cfg)
 	if runtime := server.Service.PATRuntime; runtime.ControlEnabled() {
 		stop, err := pat.StartControl(ctx, pat.ControlSocket, runtime)
 		if err != nil {
@@ -250,4 +255,38 @@ func isLoopback(host string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+// announceReady sends sd_notify(3) messages: READY=1 so a Type=notify unit
+// considers the service started, and STATUS= so "systemctl status" shows the
+// PAT state and the action an operator should take.
+//
+// Findings are also logged, because journald keeps them even when the service
+// manager ignores the notification (for example when started by hand).
+func announceReady(logger *slog.Logger, cfg config.Config) {
+	if cfg.PATMetadataFile == "" {
+		_ = pat.NotifySystemd("READY=1", "STATUS=PAT は環境変数で設定されています")
+		return
+	}
+	ds := pat.DiagnoseFile(cfg.PATMetadataFile, time.Now())
+	for _, d := range ds {
+		if d.Severity == pat.SeverityOK {
+			logger.Info("pat status", "summary", d.Summary)
+			continue
+		}
+		attrs := []any{"severity", d.Severity.String(), "summary", d.Summary}
+		if d.Action != "" {
+			attrs = append(attrs, "action", d.Action)
+		}
+		if d.Severity == pat.SeverityError {
+			logger.Error("pat status needs attention", attrs...)
+		} else {
+			logger.Warn("pat status needs attention", attrs...)
+		}
+	}
+	// put the first actionable hint on the systemd Status= line
+	line := pat.StatusLine(ds)
+	if err := pat.NotifySystemd("READY=1", "STATUS="+line); err != nil {
+		logger.Debug("sd_notify unavailable", "error", err.Error())
+	}
 }

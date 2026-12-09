@@ -163,6 +163,42 @@ sudo /opt/azure-devops-mcp/azdo-pat test
 
 ## 状態と期限チェック
 
+### まず `systemctl status` を見る
+
+MCPサービスが稼働中なら、`systemctl status` の `Status:` 行にPATの状態と**次に実行すべきコマンド**が出ます。
+
+```sh
+systemctl status azure-devops-mcp
+```
+
+```text
+● azure-devops-mcp.service - Azure DevOps read-only MCP server
+     Active: active (running) since ...
+     Status: "PAT error: PAT の有効期限が切れています（期限 2026-12-07、2 日前に超過） / → 新しい PAT を発行して sudo azdo-pat update --activate -expires '<新しい期限>' を実行してください"
+```
+
+| 表示 | 意味 | 対処 |
+|---|---|---|
+| `PAT ok: …` | 正常 | なし |
+| `PAT warning: …期限が近づいています` | 残り14日以内 | 期限前にPATを更新 |
+| `PAT error: …有効期限が切れています` | 期限切れ | 新しいPATに更新 |
+| `PAT error: PAT が未設定です` | 未登録 | `azdo-pat register` |
+| `PAT error: …古い PAT を使い続けています` | 切替が反映されていない | `systemctl restart azure-devops-mcp` |
+| `PAT error: …切替が未完了です` | 切替が中断 | `azdo-pat recover` または `rollback` |
+
+起動時にPATが未設定または期限切れの場合、`ExecStartPre` が失敗して**サービスは起動しません**。`systemctl status` は `failed` となり、`journalctl -u azure-devops-mcp` に同じ対処案が記録されます。起動してから初回リクエストで失敗するより、起動しない方が原因が分かりやすいためです。
+
+### 詳細を確認する
+
+```sh
+azdo-pat doctor                 # すべての所見と対処（root 不要）
+azdo-pat doctor --quiet         # 正常時は何も表示しない（スクリプト向け）
+azdo-pat doctor --systemd-status  # systemd Status= に出す1行
+azdo-pat status                 # JSON で全項目
+```
+
+`doctor` の終了コードは、0＝対処不要、3＝対処が必要、1＝引数・読み取りエラーです。
+
 ```sh
 sudo /opt/azure-devops-mcp/azdo-pat status
 sudo /opt/azure-devops-mcp/azdo-pat check

@@ -810,6 +810,7 @@ MCP Server 側は `127.0.0.1:8080` で待受し、`MCP_AUTH_TOKEN` で Bearer �
 | `azdo-pat register` | 要 | PAT を暗号化して**新規登録**（`-expires` で期限を指定） |
 | `azdo-pat update` | 要 | 既存の PAT を**更新**（`-expires` 必須） |
 | `azdo-pat update --activate` | 要 | 更新に加えて MCP 再起動・稼働確認・失敗時の復旧まで実行 |
+| `azdo-pat doctor` | 不要 | **何をすべきかを表示**（`--systemd-status` で `systemctl status` 用の 1 行、`--quiet` で正常時は無出力。終了コード 3＝対処が必要） |
 | `azdo-pat status` | 不要 | 登録状態を JSON で表示（`get_pat_status` と同じ内容＋切替ジャーナル） |
 | `azdo-pat check` | 不要 | 期限を確認し、必要なら警告を出力（timer から呼ばれる） |
 | `azdo-pat test` | 要 | 登録した PAT で Azure DevOps への読み取りを確認 |
@@ -835,7 +836,28 @@ sudo /opt/azure-devops-mcp/azdo-pat test
   `DisableCoreDumps` でコアダンプも無効化）
 - 保存先は systemd credential としてサービスへ渡されます
 
-### 14.3 期限の管理と通知
+### 14.3 状態の確認（`systemctl status`）
+
+`systemctl status` の `Status:` 行に PAT の状態と**次に実行すべきコマンド**が出ます。
+
+```text
+Status: "PAT error: PAT の有効期限が切れています（期限 2026-12-07、2 日前に超過） / → 新しい PAT を発行して sudo azdo-pat update --activate -expires '<新しい期限>' を実行してください"
+```
+
+| 表示 | 対処 |
+|---|---|
+| `PAT ok` | なし |
+| `PAT warning: 期限が近づいています` | 期限前に更新 |
+| `PAT error: 有効期限が切れています` | 新しい PAT に更新 |
+| `PAT error: PAT が未設定です` | `azdo-pat register` |
+| `PAT error: 古い PAT を使い続けています` | `systemctl restart azure-devops-mcp` |
+| `PAT error: 切替が未完了です` | `azdo-pat recover` / `rollback` |
+
+PAT が未設定または期限切れの場合、**サービスは起動しません**（`ExecStartPre` で停止）。`systemctl status` は `failed` になり、`journalctl` に対処案が記録されます。
+
+詳しくは `azdo-pat doctor`（root 不要）で確認できます。
+
+### 14.4 期限の管理と通知
 
 `azdo-pat-check.timer` で定期的に期限を確認できます（既定では自動有効化されません）。
 
@@ -845,7 +867,7 @@ sudo systemctl enable --now azdo-pat-check.timer
 
 状態は MCP ツール `get_pat_status` でも確認できます（第 7.9 節）。
 
-### 14.4 切替の自動化（第 1 段階）
+### 14.5 切替の自動化（第 1 段階）
 
 `configs/activation.example.yaml` で有効化します。
 
@@ -872,7 +894,7 @@ operation_timeout: 5m
 **PAT の発行と旧 PAT の失効は手動**です（本ツールは Azure DevOps のトークンを
 発行・失効しません）。
 
-### 14.5 関連ドキュメント
+### 14.6 関連ドキュメント
 
 | ドキュメント | 内容 |
 |---|---|
