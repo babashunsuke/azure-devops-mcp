@@ -20,6 +20,7 @@ import (
 	"github.com/babashunsuke/azure-devops-mcp/internal/auth"
 	"github.com/babashunsuke/azure-devops-mcp/internal/azuredevops"
 	"github.com/babashunsuke/azure-devops-mcp/internal/mcp"
+	"github.com/babashunsuke/azure-devops-mcp/internal/pat"
 )
 
 // mockADO is a minimal Azure DevOps API used by the MCP tests.
@@ -267,6 +268,39 @@ func TestPATStatusDoesNotExposeCredentials(t *testing.T) {
 	b, _ = json.Marshal(res)
 	if !res.IsError || strings.Contains(string(b), "SENSITIVE") {
 		t.Fatalf("invalid metadata leaked or accepted: %s", b)
+	}
+}
+
+func TestPATStatusComparesDiskGenerationWithLoadedCredential(t *testing.T) {
+	ado := newMockADO(t)
+	svc := newService(t, ado)
+	loaded := strings.Repeat("a", 32)
+	runtime, err := pat.NewRuntime(loaded, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.PATRuntime = runtime
+	path := filepath.Join(t.TempDir(), "metadata.json")
+	svc.PATMetadataFile = path
+	cs := connectInMemory(t, mcp.NewServer(svc, silentLogger()))
+	for _, generation := range []string{loaded, strings.Repeat("b", 32)} {
+		metadata := pat.Metadata{SchemaVersion: 2, Generation: generation, RegisteredAt: svc.Now().Add(-time.Hour), ExpiresAt: svc.Now().Add(time.Hour)}
+		b, _ := json.Marshal(metadata)
+		if err = os.WriteFile(path, b, 0644); err != nil {
+			t.Fatal(err)
+		}
+		res := callTool(t, cs, "get_pat_status", map[string]any{})
+		b, err = json.Marshal(res.StructuredContent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var status pat.Status
+		if json.Unmarshal(b, &status) != nil || res.IsError {
+			t.Fatalf("invalid PAT status: %s", b)
+		}
+		if status.LoadedGeneration != loaded || status.GenerationMatches == nil || *status.GenerationMatches != (generation == loaded) || status.RemoteVerifiedAt != nil {
+			t.Fatalf("incorrect loaded status: %s", b)
+		}
 	}
 }
 

@@ -1,0 +1,13 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+    remove|deconfigure)
+        if [ -d /run/systemd/system ]; then
+            deb-systemd-invoke stop azdo-pat-check.timer azdo-pat-check.service azure-devops-mcp.service || true
+        fi
+        ;;
+esac
+# On upgrade keep the current process running; the operator restarts it after
+# inspecting configuration. Never rotate or revoke PATs from maintainer scripts.
+exit 0

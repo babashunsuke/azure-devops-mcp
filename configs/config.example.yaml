@@ -16,6 +16,8 @@ pat: ""
 # pat_credential_file: /run/credentials/azure-devops-mcp.service/azure-devops-pat
 # Non-secret local metadata exposed by get_pat_status (optional).
 # pat_metadata_file: /var/lib/azure-devops-mcp/pat/current/metadata.json
+# Shared non-secret activation probes; disabled by default in the example.
+# pat_activation_config_file: /etc/azure-devops-mcp/activation.yaml
 # Optional: restrict which projects may be queried. Empty = any project the PAT
 # can see. When set, tool calls must use one of these names.
 allowed_projects: []

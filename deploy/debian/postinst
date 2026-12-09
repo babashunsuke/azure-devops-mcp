@@ -1,0 +1,37 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+    configure)
+        if ! getent group azuredevops-mcp >/dev/null; then
+            addgroup --system azuredevops-mcp
+        fi
+        if ! getent passwd azuredevops-mcp >/dev/null; then
+            adduser --system --ingroup azuredevops-mcp --home /nonexistent \
+                --no-create-home --shell /usr/sbin/nologin azuredevops-mcp
+        fi
+        install -d -m 0755 -o root -g root /var/lib/azure-devops-mcp /var/lib/azure-devops-mcp/pat
+        if [ ! -d /etc/credstore.encrypted ]; then
+            install -d -m 0700 -o root -g root /etc/credstore.encrypted
+        fi
+        credential=/etc/credstore.encrypted/azure-devops-pat.cred
+        target=/var/lib/azure-devops-mcp/pat/current/pat.cred
+        if [ ! -e "$credential" ] && [ ! -L "$credential" ]; then
+            ln -s "$target" "$credential"
+        elif [ "$(readlink "$credential" 2>/dev/null || true)" != "$target" ]; then
+            echo 'Existing PAT credential path was preserved; align it with pat.yaml before starting MCP.' >&2
+        fi
+        if command -v deb-systemd-helper >/dev/null 2>&1; then
+            deb-systemd-helper unmask azure-devops-mcp.service azdo-pat-check.service azdo-pat-check.timer >/dev/null || true
+            deb-systemd-helper update-state azure-devops-mcp.service azdo-pat-check.service azdo-pat-check.timer >/dev/null || true
+        fi
+        if [ -d /run/systemd/system ]; then
+            systemctl daemon-reload || true
+        fi
+        echo 'Installed. No service or timer was started, enabled, or restarted.'
+        echo 'Configure /etc/azure-devops-mcp/, register a PAT with azdo-pat, then start MCP manually.'
+        echo 'After an upgrade, restart MCP manually to load the new binaries.'
+        echo 'See /usr/share/doc/azure-devops-mcp/README.Debian.'
+        ;;
+esac
+exit 0

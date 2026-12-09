@@ -39,11 +39,11 @@ func run(ctx context.Context, args []string) error {
 		return errors.New("remove AZURE_DEVOPS_PAT from the environment; use the password prompt")
 	}
 	if len(args) == 0 {
-		return errors.New("usage: azdo-pat {register|update|status|test|rollback|check} [-config FILE] [-expires RFC3339]")
+		return errors.New("usage: azdo-pat {register|update|status|test|rollback|check|recover|confirm-retirement} [-config FILE] [-expires RFC3339] [--activate]")
 	}
 	command := args[0]
 	switch command {
-	case "register", "update", "status", "test", "rollback", "check":
+	case "register", "update", "status", "test", "rollback", "check", "recover", "confirm-retirement":
 	default:
 		return errors.New("unknown subcommand")
 	}
@@ -52,11 +52,19 @@ func run(ctx context.Context, args []string) error {
 	fs.SetOutput(io.Discard)
 	path := fs.String("config", "/etc/azure-devops-mcp/pat.yaml", "PAT management configuration")
 	expiresText := fs.String("expires", "", "actual expiration timestamp (RFC3339, timezone required)")
+	activate := fs.Bool("activate", false, "restart and verify MCP; restore the previous PAT if activation fails")
+	transaction := fs.String("transaction", "", "transaction ID whose previous PAT was revoked manually")
 	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
 		return errors.New("invalid arguments; PAT values must only be entered at the password prompt")
 	}
-	if *expiresText != "" && command != "register" && command != "update" {
-		return errors.New("-expires is only valid for register and update")
+	if *expiresText != "" && command != "register" && command != "update" && command != "recover" {
+		return errors.New("-expires is only valid for register, update and replacement recovery")
+	}
+	if *activate && command != "update" && command != "rollback" {
+		return errors.New("--activate is only valid for update and rollback")
+	}
+	if (command == "confirm-retirement") != (*transaction != "") {
+		return errors.New("--transaction is required only for confirm-retirement")
 	}
 	cfg, err := pat.LoadConfig(*path)
 	if err != nil {
@@ -70,6 +78,10 @@ func run(ctx context.Context, args []string) error {
 				return err
 			}
 			if command == "status" {
+				s.Activation, err = store.ReadActivation()
+				if err != nil {
+					return err
+				}
 				return json.NewEncoder(os.Stdout).Encode(s)
 			}
 			return pat.Check(ctx, cfg, s)
@@ -81,6 +93,40 @@ func run(ctx context.Context, args []string) error {
 	validate := validator(cfg)
 	return store.WithLock(func() error {
 		switch command {
+		case "recover", "confirm-retirement":
+			a, err := configuredActivator(cfg, store)
+			if err != nil {
+				return err
+			}
+			if command == "recover" {
+				if *expiresText != "" {
+					expires, parseErr := time.Parse(time.RFC3339, *expiresText)
+					if parseErr != nil || !expires.After(time.Now()) {
+						return errors.New("replacement recovery requires a future RFC3339 expiration")
+					}
+					j, readErr := store.ReadActivation()
+					if readErr != nil {
+						return readErr
+					}
+					if j == nil || j.Phase != "manual_intervention" {
+						return errors.New("replacement recovery requires a manual_intervention transaction")
+					}
+					secret, promptErr := pat.Prompt(ctx)
+					if promptErr != nil {
+						return promptErr
+					}
+					defer clear(secret)
+					err = a.RecoverWithReplacement(ctx, secret, expires)
+				} else {
+					err = a.Recover(ctx)
+				}
+			} else {
+				err = a.ConfirmRetirement(ctx, *transaction)
+			}
+			if err != nil {
+				return err
+			}
+			return printActivation(store)
 		case "test":
 			secret, err := store.Token(ctx)
 			if err != nil {
@@ -92,11 +138,24 @@ func run(ctx context.Context, args []string) error {
 			}
 			fmt.Println("Azure DevOps Work Items read access verified")
 		case "rollback":
+			if *activate {
+				a, err := configuredActivator(cfg, store)
+				if err != nil {
+					return err
+				}
+				if err = a.Rollback(ctx); err != nil {
+					return err
+				}
+				return printActivation(store)
+			}
 			if err := store.Rollback(ctx, time.Now(), validate); err != nil {
 				return err
 			}
 			fmt.Println("Previous PAT restored; restart the MCP service before using it")
 		case "register", "update":
+			if err := store.RequireIdle(); err != nil {
+				return err
+			}
 			expires, err := time.Parse(time.RFC3339, *expiresText)
 			if err != nil {
 				return errors.New("-expires must contain the actual PAT expiration in RFC3339 format")
@@ -104,11 +163,27 @@ func run(ctx context.Context, args []string) error {
 			if !expires.After(time.Now()) {
 				return errors.New("expiration must be in the future")
 			}
+			var a pat.Activator
+			if *activate {
+				a, err = configuredActivator(cfg, store)
+				if err != nil {
+					return err
+				}
+				if err = a.Preflight(ctx); err != nil {
+					return err
+				}
+			}
 			secret, err := pat.Prompt(ctx)
 			if err != nil {
 				return err
 			}
 			defer clear(secret)
+			if *activate {
+				if err = a.Update(ctx, secret, expires); err != nil {
+					return err
+				}
+				return printActivation(store)
+			}
 			if err = store.Install(ctx, secret, expires, time.Now(), command == "update", validate); err != nil {
 				return err
 			}

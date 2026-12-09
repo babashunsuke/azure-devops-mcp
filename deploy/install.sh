@@ -31,6 +31,9 @@ install -m 0755 "$repo_dir/bin/azure-devops-mcp" "$repo_dir/bin/azdo-pat" /opt/a
 if [ ! -e /etc/azure-devops-mcp/pat.yaml ]; then
     install -m 0600 -o root -g root "$repo_dir/configs/pat.example.yaml" /etc/azure-devops-mcp/pat.yaml
 fi
+if [ ! -e /etc/azure-devops-mcp/activation.yaml ]; then
+    install -m 0644 -o root -g root "$repo_dir/configs/activation.example.yaml" /etc/azure-devops-mcp/activation.yaml
+fi
 if [ ! -e /etc/azure-devops-mcp/azure-devops-mcp.env ]; then
     install -m 0600 -o root -g root "$repo_dir/deploy/systemd/azure-devops-mcp.env.example" /etc/azure-devops-mcp/azure-devops-mcp.env
 fi

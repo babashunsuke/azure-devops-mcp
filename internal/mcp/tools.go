@@ -15,6 +15,7 @@ import (
 	"github.com/babashunsuke/azure-devops-mcp/internal/converter"
 	"github.com/babashunsuke/azure-devops-mcp/internal/explorer"
 	"github.com/babashunsuke/azure-devops-mcp/internal/model"
+	"github.com/babashunsuke/azure-devops-mcp/internal/pat"
 )
 
 // Tool input types. Field names and jsonschema descriptions are what the LLM
@@ -133,6 +134,7 @@ type ExportWorkItemContextInput struct {
 type Service struct {
 	Client          *azuredevops.Client
 	PATMetadataFile string
+	PATRuntime      *pat.Runtime
 	// Defaults from configuration.
 	MaxDepth           int
 	MaxItems           int

@@ -141,6 +141,9 @@ func registerTools(s *mcp.Server, svc *Service, logger *slog.Logger) {
 		if err != nil {
 			return nil, "", err
 		}
+		if svc.PATRuntime != nil {
+			svc.PATRuntime.ApplyStatus(&status)
+		}
 		return jsonResult(status), "", nil
 	}))
 

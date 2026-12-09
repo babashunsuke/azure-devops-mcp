@@ -2,6 +2,7 @@
 organization: your-organization
 project: your-project
 store_dir: /var/lib/azure-devops-mcp/pat
+activation_config_file: /etc/azure-devops-mcp/activation.yaml
 notification:
   method: stdout # stdout (journal under systemd) or webhook
   # webhook_url: https://example.com/pat-notifications
