@@ -34,9 +34,10 @@ AI エージェントにツール呼び出しを何度も繰り返させる必�
 11. [Docker での運用](#11-docker-での運用)
 12. [systemd での運用](#12-systemd-での運用)
 13. [Caddy での HTTPS 公開](#13-caddy-での-https-公開)
-14. [テストと動作確認状況](#14-テストと動作確認状況)
-15. [既知の制約・残存課題](#15-既知の制約残存課題)
-16. [使用 OSS とライセンス](#16-使用-oss-とライセンス)
+14. [PAT の運用（任意）](#14-pat-の運用任意)
+15. [テストと動作確認状況](#15-テストと動作確認状況)
+16. [既知の制約・残存課題](#16-既知の制約残存課題)
+17. [使用 OSS とライセンス](#17-使用-oss-とライセンス)
 
 ---
 
@@ -231,7 +232,8 @@ systemdで運用する場合は、`azdo-pat`による暗号化credentialの登�
 | `AZURE_DEVOPS_PROJECT` | 空 | 既定プロジェクト |
 | `AZURE_DEVOPS_PAT` | 空 | 従来方式のPAT指定。systemd credential使用時は設定しない |
 | `AZURE_DEVOPS_PAT_CREDENTIAL_FILE` | 空 | PAT credentialファイル。設定時は従来のPAT指定と併用不可 |
-| `AZURE_DEVOPS_PAT_METADATA_FILE` | 空 | `get_pat_status`用の秘密を含まないメタデータ |
+| `AZURE_DEVOPS_PAT_METADATA_FILE` | 空 | `get_pat_status` が読むメタデータ（秘密を含まない） |
+| `AZURE_DEVOPS_PAT_ACTIVATION_CONFIG_FILE` | 空 | PAT 切替の自動化設定（`configs/activation.example.yaml`） |
 | `AZURE_DEVOPS_BASE_URL` | `https://dev.azure.com` | 接続先（テスト用） |
 | `ALLOWED_PROJECTS` | 空（制限なし） | アクセス許可プロジェクト（カンマ区切り） |
 | `MCP_TRANSPORT` | `stdio` | `stdio` または `http` |
@@ -567,6 +569,39 @@ Related, Predecessor, Successor, Duplicate, Duplicate Of, Tested By, Tests）を
 }
 ```
 
+### 7.9 `get_pat_status`
+
+ローカルに登録された PAT の**メタデータ**（登録日時・有効期限・世代・状態）を返します。
+**PAT 本体やトークン由来の識別子は返しません**（読み取り専用ツール）。
+
+| 引数 | 型 | 必須 | 説明 |
+|---|---|---|---|
+| （なし） | - | - | 引数は不要です（`{}` を渡します） |
+
+環境変数 `AZURE_DEVOPS_PAT_METADATA_FILE` が未設定の場合は
+`{"state":"unmanaged"}` を返します（`azdo-pat` を使わず `AZURE_DEVOPS_PAT` を
+直接与えている構成）。
+
+主な出力項目:
+
+| 項目 | 内容 |
+|---|---|
+| `managed` | ローカルで管理されているか |
+| `state` | `valid` / `expiring`（残り 14 日以内）/ `expired` |
+| `days_remaining` | 有効期限までの残り日数 |
+| `expiration_source` | 期限情報の出所（運用者が入力した値） |
+| `generation` | PAT の世代 ID（トークンそのものではない） |
+| `loaded_generation` | MCP プロセスが読み込んでいる世代 |
+| `generation_matches` | 稼働中の世代と登録世代が一致するか |
+| `activation` | PAT 切替（`azdo-pat update --activate`）の進行状態（あれば） |
+
+**注意**: 有効期限は運用者が入力した値であり、Azure DevOps 側での失効・無効化を
+反映したものではありません。実際の有効性はツール呼び出しの成否で確認してください。
+
+```json
+{ "name": "get_pat_status", "arguments": {} }
+```
+
 ---
 
 ## 8. 出力例
@@ -761,7 +796,94 @@ MCP Server 側は `127.0.0.1:8080` で待受し、`MCP_AUTH_TOKEN` で Bearer �
 
 ---
 
-## 14. テストと動作確認状況
+## 14. PAT の運用（任意）
+
+`AZURE_DEVOPS_PAT` を環境変数で直接与える最も簡単な構成に加えて、
+**PAT を暗号化して保存し、期限を管理し、切替を自動化する**構成を用意しています。
+いずれも任意です。`azdo-pat` を使わない場合、`get_pat_status` は
+`{"state":"unmanaged"}` を返します。
+
+### 14.1 `azdo-pat` CLI
+
+| サブコマンド | root | 用途 |
+|---|---|---|
+| `azdo-pat register` | 要 | PAT を暗号化して**新規登録**（`-expires` で期限を指定） |
+| `azdo-pat update` | 要 | 既存の PAT を**更新**（`-expires` 必須） |
+| `azdo-pat update --activate` | 要 | 更新に加えて MCP 再起動・稼働確認・失敗時の復旧まで実行 |
+| `azdo-pat status` | 不要 | 登録状態を JSON で表示（`get_pat_status` と同じ内容＋切替ジャーナル） |
+| `azdo-pat check` | 不要 | 期限を確認し、必要なら警告を出力（timer から呼ばれる） |
+| `azdo-pat test` | 要 | 登録した PAT で Azure DevOps への読み取りを確認 |
+| `azdo-pat rollback` | 要 | 直前の PAT へ戻す（`--activate` で再起動まで実行） |
+| `azdo-pat recover` | 要 | 中断した切替からの復旧（`-expires` で代替 PAT を指定可） |
+| `azdo-pat confirm-retirement` | 要 | 旧 PAT の失効を確認して切替を確定（`--transaction` が必要） |
+
+```bash
+# 登録（期限は運用者が指定。Azure DevOps 側の失効は自動判定しない）
+sudo /opt/azure-devops-mcp/azdo-pat register -expires '2027-03-01T00:00:00Z'
+
+# 接続確認
+sudo /opt/azure-devops-mcp/azdo-pat test
+
+# 状態確認（root 不要）
+/opt/azure-devops-mcp/azdo-pat status
+```
+
+### 14.2 暗号化と保存先
+
+- PAT は **TPM2（`host+tpm2`）またはローカルの鍵で暗号化**して保存できます
+- 平文の PAT はファイルにもログにも残しません（`internal/auth` の
+  `DisableCoreDumps` でコアダンプも無効化）
+- 保存先は systemd credential としてサービスへ渡されます
+
+### 14.3 期限の管理と通知
+
+`azdo-pat-check.timer` で定期的に期限を確認できます（既定では自動有効化されません）。
+
+```bash
+sudo systemctl enable --now azdo-pat-check.timer
+```
+
+状態は MCP ツール `get_pat_status` でも確認できます（第 7.9 節）。
+
+### 14.4 切替の自動化（第 1 段階）
+
+`configs/activation.example.yaml` で有効化します。
+
+```yaml
+enabled: false
+organization: your-organization
+probes:
+  - project: your-project
+    work_item_id: 12345
+restart_timeout: 60s
+verify_timeout: 120s
+verify_interval: 10s
+operation_timeout: 5m
+```
+
+有効化すると `azdo-pat update --activate` が次を実行します。
+
+1. 事前検証（`Preflight`）
+2. 新しい PAT の保存と設定の更新（journal に元・目標・フォールバック世代を記録）
+3. systemd 経由で MCP を再起動
+4. 内部制御ソケットで稼働世代と実際の Work Item 取得を検証
+5. 失敗した場合は元の世代へ戻して再起動し、復旧結果を記録
+
+**PAT の発行と旧 PAT の失効は手動**です（本ツールは Azure DevOps のトークンを
+発行・失効しません）。
+
+### 14.5 関連ドキュメント
+
+| ドキュメント | 内容 |
+|---|---|
+| [docs/PAT_OPERATIONS.md](docs/PAT_OPERATIONS.md) | 登録・更新・復旧の手順 |
+| [docs/DESIGN_2.md](docs/DESIGN_2.md) | PAT 管理の設計 |
+| [docs/DESIGN_3.md](docs/DESIGN_3.md) | PAT 自動更新（第 2 段階）の設計案 |
+| [docs/DEBIAN_PACKAGE.md](docs/DEBIAN_PACKAGE.md) | Debian パッケージの作り方と検証 |
+
+---
+
+## 15. テストと動作確認状況
 
 ### テスト（モック API 使用、Azure DevOps 接続不要）
 
@@ -846,7 +968,7 @@ Azure DevOps Services の実組織に対して、実バイナリを stdio で接
 
 ---
 
-## 15. 既知の制約・残存課題
+## 16. 既知の制約・残存課題
 
 - **Entra ID 認証は未実装**（`auth.EntraIDProvider` はスキャフォールド）。
   `auth.Provider` インターフェースで差し替え可能
@@ -863,7 +985,7 @@ Azure DevOps Services の実組織に対して、実バイナリを stdio で接
 
 ---
 
-## 16. 使用 OSS とライセンス
+## 17. 使用 OSS とライセンス
 
 | モジュール | 用途 | ライセンス |
 |---|---|---|
