@@ -25,6 +25,7 @@ EXPECTED = set(CONFIG_MODES) | {
     "usr/share/doc/azure-devops-mcp/README.Debian",
     "usr/share/doc/azure-devops-mcp/copyright",
     "usr/share/doc/azure-devops-mcp/changelog.Debian.gz",
+    "usr/share/doc/azure-devops-mcp/THIRD_PARTY_NOTICES",
 } | {f"usr/lib/systemd/system/{unit}" for unit in UNITS} | {
     f"usr/share/doc/azure-devops-mcp/docs/{doc}" for doc in DOCS
 }
@@ -61,7 +62,16 @@ def inspect(package):
     check(arch in ("amd64", "arm64"), "unsupported package architecture")
     files = tar_members(package, "--fsys-tarfile")
     control = tar_members(package, "--ctrl-tarfile")
-    check(set(files) == EXPECTED, f"package file list differs: {set(files) ^ EXPECTED}")
+    license_prefix = "usr/share/doc/azure-devops-mcp/licenses/"
+    licenses = {filename for filename in files if filename.startswith(license_prefix)}
+    check(set(files) - licenses == EXPECTED,
+          f"package file list differs: {(set(files) - licenses) ^ EXPECTED}")
+    check(license_prefix + "go-stdlib/LICENSE" in licenses, "Go license is missing")
+    allowed_notices = {"LICENSE", "LICENSE.md", "LICENSE.txt", "LICENCE", "LICENCE.md",
+                       "COPYING", "NOTICE", "NOTICE.txt", "PATENTS"}
+    for filename in licenses:
+        check(PurePosixPath(filename).name in allowed_notices and files[filename][0].mode == 0o644,
+              f"unexpected file in license directory: {filename}")
     for filename, mode in CONFIG_MODES.items():
         check(files[filename][0].mode == mode, f"incorrect configuration permissions: {filename}")
     conffiles = set(control["conffiles"][1].decode().splitlines())
@@ -107,9 +117,20 @@ def inspect(package):
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        sys.exit("Usage: python3 scripts/check-deb.py dist/azure-devops-mcp_*.deb")
+        sys.exit("Usage: python3 scripts/check-deb.py PACKAGE.deb ... | --latest DIST_DIR")
     try:
-        for argument in sys.argv[1:]:
-            inspect(Path(argument))
+        if sys.argv[1] == "--latest":
+            check(len(sys.argv) == 3, "--latest requires a package output directory")
+            packages = []
+            for arch in ("amd64", "arm64"):
+                directory = Path(sys.argv[2])
+                filename = (directory / f".latest-deb-{arch}").read_text().strip()
+                check(filename == Path(filename).name and filename.startswith("azure-devops-mcp_")
+                      and filename.endswith(f"_{arch}.deb"), "invalid latest-build record")
+                packages.append(directory / filename)
+        else:
+            packages = [Path(argument) for argument in sys.argv[1:]]
+        for package in packages:
+            inspect(package)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         sys.exit(f"Package check failed: {error}")

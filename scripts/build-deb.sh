@@ -120,6 +120,37 @@ for package_doc in DESIGN.md DESIGN_2.md DESIGN_3.md PAT_OPERATIONS.md DEBIAN_PA
         "docs/$package_doc" > "$package_root/usr/share/doc/azure-devops-mcp/docs/$package_doc"
 done
 
+# Carry the license texts for the Go runtime and the modules actually linked
+# into these binaries. Module source code and local module caches are excluded.
+package_licenses="$package_root/usr/share/doc/azure-devops-mcp/licenses"
+install -d -m 0755 "$package_licenses/go-stdlib"
+package_goroot=$("$package_go" env GOROOT)
+install -m 0644 "$package_goroot/LICENSE" "$package_licenses/go-stdlib/LICENSE"
+printf 'Go standard library (%s): licenses/go-stdlib/LICENSE\n' \
+    "$("$package_go" env GOVERSION)" > "$package_root/usr/share/doc/azure-devops-mcp/THIRD_PARTY_NOTICES"
+CGO_ENABLED=0 GOOS=linux GOARCH="$package_arch" "$package_go" list -mod=readonly -deps \
+    -f '{{if .Module}}{{if not .Module.Main}}{{.Module.Path}} {{.Module.Version}} {{.Module.Dir}}{{end}}{{end}}' \
+    ./cmd/azure-devops-mcp ./cmd/azdo-pat > "$package_tmp/modules.unsorted"
+LC_ALL=C sort -u "$package_tmp/modules.unsorted" > "$package_tmp/modules"
+while read -r package_module package_module_version package_module_dir; do
+    if [ -z "$package_module" ]; then continue; fi
+    package_license_dest="$package_licenses/$package_module@$package_module_version"
+    install -d -m 0755 "$package_license_dest"
+    package_license_found=false
+    for package_license_name in LICENSE LICENSE.md LICENSE.txt LICENCE LICENCE.md COPYING NOTICE NOTICE.txt PATENTS; do
+        if [ -f "$package_module_dir/$package_license_name" ]; then
+            install -m 0644 "$package_module_dir/$package_license_name" "$package_license_dest/$package_license_name"
+            case "$package_license_name" in NOTICE|NOTICE.txt|PATENTS) ;; *) package_license_found=true ;; esac
+        fi
+    done
+    if [ "$package_license_found" != true ]; then
+        echo "Dependency license text not found: $package_module $package_module_version" >&2
+        exit 1
+    fi
+    printf '%s %s: licenses/%s@%s/\n' "$package_module" "$package_module_version" \
+        "$package_module" "$package_module_version" >> "$package_root/usr/share/doc/azure-devops-mcp/THIRD_PARTY_NOTICES"
+done < "$package_tmp/modules"
+
 package_size=$(du -sk "$package_root/usr" "$package_root/etc" | awk '{total += $1} END {print total}')
 cat > "$package_root/DEBIAN/control" <<EOF
 Package: azure-devops-mcp
@@ -154,10 +185,16 @@ find "$package_root" -exec touch -h -d "@$package_epoch" {} +
 package_filename="azure-devops-mcp_${package_version}_${package_arch}.deb"
 package_archive_tmp=$(mktemp "$package_output/.azdo-deb.XXXXXX")
 dpkg-deb --root-owner-group --uniform-compression -Zxz -z6 --build "$package_root" "$package_archive_tmp"
+chmod 0644 "$package_archive_tmp"
 mv -f -- "$package_archive_tmp" "$package_output/$package_filename"
 package_archive_tmp=
 (
     cd "$package_output"
     sha256sum "$package_filename" > "$package_filename.sha256"
 )
+package_archive_tmp=$(mktemp "$package_output/.azdo-latest.XXXXXX")
+printf '%s\n' "$package_filename" > "$package_archive_tmp"
+chmod 0644 "$package_archive_tmp"
+mv -f -- "$package_archive_tmp" "$package_output/.latest-deb-$package_arch"
+package_archive_tmp=
 echo "Created: $package_output/$package_filename"

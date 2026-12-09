@@ -39,7 +39,7 @@ deb-all: deb-amd64 deb-arm64
 
 # Check package metadata, ELF architectures, permissions and packaged scripts.
 check-deb: deb-all
-	python3 scripts/check-deb.py "$(DIST)"/azure-devops-mcp_*.deb
+	python3 scripts/check-deb.py --latest "$(DIST)"
 
 test:
 	$(GO) test ./...

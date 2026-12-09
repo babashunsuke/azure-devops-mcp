@@ -1,6 +1,7 @@
 # Debian／Ubuntuパッケージ
 
 `.deb`にはMCPサーバー、PAT管理CLI、systemdユニット、設定のひな形、運用手順を含めます。PAT、ローカル設定、既存の暗号化credential、Goビルドキャッシュは含めません。
+Go標準ライブラリと実際にリンクする依存モジュールのライセンス文書も`/usr/share/doc/azure-devops-mcp/licenses/`へ同梱します。
 
 対象はamd64／arm64、実行環境はsystemd 252以降です。Debian 12以降、Ubuntu 24.04以降を想定します。PATを`host+tpm2`で暗号化する運用には利用可能なTPM2が必要です。インストールするだけならTPMやPATは不要で、サービスも自動起動しません。
 
