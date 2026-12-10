@@ -64,11 +64,11 @@ func TestValidateHTTPAuthRequired(t *testing.T) {
 	cfg := config.Defaults()
 	cfg.Organization = "org"
 	cfg.Transport = config.TransportHTTP
-	cfg.ListenAddress = "0.0.0.0:8080"
+	cfg.ListenAddress = "0.0.0.0:8141"
 	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "MCP_AUTH_TOKEN") {
 		t.Fatalf("public listener without token accepted: %v", err)
 	}
-	cfg.ListenAddress = "127.0.0.1:8080"
+	cfg.ListenAddress = "127.0.0.1:8141"
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("loopback listener rejected: %v", err)
 	}
@@ -160,4 +160,14 @@ func toStr(v any) string {
 		return "false"
 	}
 	return ""
+}
+
+// TestDefaultListenAddressAvoids8080 pins the default HTTP port.
+// 8080 collides with Tomcat/Jenkins/GitLab/Docker defaults and made the
+// packaged service fail with "bind: address already in use".
+func TestDefaultListenAddressAvoids8080(t *testing.T) {
+	got := config.Defaults().ListenAddress
+	if got != "127.0.0.1:8141" {
+		t.Fatalf("default ListenAddress = %q, want 127.0.0.1:8141", got)
+	}
 }

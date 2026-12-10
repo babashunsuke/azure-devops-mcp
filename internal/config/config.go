@@ -77,10 +77,16 @@ type Config struct {
 }
 
 // Defaults returns the built-in default configuration.
+//
+// The HTTP listener defaults to 127.0.0.1:8141 rather than 127.0.0.1:8080:
+// 8080 is the first port claimed by Tomcat, Jenkins, GitLab, Harbor and many
+// Docker stacks, so a loopback-only MCP server that competes for it fails to
+// start with "bind: address already in use" during first-time setup.
+// 8141 pairs with ai-task-bridge's 8140.
 func Defaults() Config {
 	return Config{
 		Transport:          TransportStdio,
-		ListenAddress:      "127.0.0.1:8080",
+		ListenAddress:      "127.0.0.1:8141",
 		Endpoint:           "/mcp",
 		AllowedOrigins:     nil,
 		ReadHeaderTimeout:  15 * time.Second,

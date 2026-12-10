@@ -161,12 +161,12 @@ jobs:
           docker run -d --name admcp-ci \
             -e AZURE_DEVOPS_ORGANIZATION=ci-org \
             -e AZURE_DEVOPS_PAT=ci-dummy-pat-0123456789 \
-            -e MCP_LISTEN_ADDRESS=0.0.0.0:8080 \
+            -e MCP_LISTEN_ADDRESS=0.0.0.0:8141 \
             -e MCP_AUTH_TOKEN=ci-token-0123456789abcdef \
-            -p 18080:8080 \
+            -p 18141:8141 \
             azure-devops-mcp:ci
           for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:18080/healthz; then
+            if curl -fsS http://127.0.0.1:18141/healthz; then
               echo
               docker rm -f admcp-ci
               exit 0

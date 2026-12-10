@@ -237,7 +237,7 @@ systemdで運用する場合は、`azdo-pat`による暗号化credentialの登�
 | `AZURE_DEVOPS_BASE_URL` | `https://dev.azure.com` | 接続先（テスト用） |
 | `ALLOWED_PROJECTS` | 空（制限なし） | アクセス許可プロジェクト（カンマ区切り） |
 | `MCP_TRANSPORT` | `stdio` | `stdio` または `http` |
-| `MCP_LISTEN_ADDRESS` | `127.0.0.1:8080` | HTTP 待受 |
+| `MCP_LISTEN_ADDRESS` | `127.0.0.1:8141` | HTTP 待受（`8080` は Tomcat/Jenkins/GitLab/Docker と衝突しやすいため避けています。`ai-task-bridge` の `8140` と対になります） |
 | `MCP_ENDPOINT` | `/mcp` | MCP エンドポイント |
 | `MCP_AUTH_TOKEN` | 空 | MCP クライアント用 Bearer トークン（16 文字以上） |
 | `MCP_ALLOWED_ORIGINS` | 空 | 許可する Origin（カンマ区切り） |
@@ -279,7 +279,7 @@ MCP_TRANSPORT=stdio ./bin/azure-devops-mcp
 export AZURE_DEVOPS_ORGANIZATION=your-org
 export AZURE_DEVOPS_PAT=xxxxx
 export MCP_TRANSPORT=http
-export MCP_LISTEN_ADDRESS=127.0.0.1:8080
+export MCP_LISTEN_ADDRESS=127.0.0.1:8141
 export MCP_AUTH_TOKEN=$(openssl rand -hex 32)
 ./bin/azure-devops-mcp
 ```
@@ -289,8 +289,8 @@ export MCP_AUTH_TOKEN=$(openssl rand -hex 32)
 - `MCP_AUTH_TOKEN` 未設定の場合、**ループバック以外のアドレスでは起動を拒否**します
 
 ```bash
-curl -s http://127.0.0.1:8080/healthz
-curl -s -X POST http://127.0.0.1:8080/mcp \
+curl -s http://127.0.0.1:8141/healthz
+curl -s -X POST http://127.0.0.1:8141/mcp \
   -H "Authorization: Bearer $MCP_AUTH_TOKEN" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
@@ -747,7 +747,7 @@ docker compose logs -f
 - マルチステージビルド（`golang:1.26-alpine` → `distroless/static:nonroot`）
 - 実行ユーザーは `nonroot`（uid 65532）
 - `CGO_ENABLED=0` の静的バイナリで linux/amd64・linux/arm64 に対応
-- ホスト公開は `127.0.0.1:8080`（外部公開する場合は Caddy 経由）
+- ホスト公開は `127.0.0.1:8141`（外部公開する場合は Caddy 経由）
 
 マルチアーキテクチャイメージ:
 
@@ -791,7 +791,7 @@ sudo systemctl reload caddy
   `read_timeout` / `write_timeout` を設定
 - HSTS 等のセキュリティヘッダを付与
 
-MCP Server 側は `127.0.0.1:8080` で待受し、`MCP_AUTH_TOKEN` で Bearer 認証を
+MCP Server 側は `127.0.0.1:8141` で待受し、`MCP_AUTH_TOKEN` で Bearer 認証を
 行います（TLS 終端は Caddy）。
 
 ---
