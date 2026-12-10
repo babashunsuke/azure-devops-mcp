@@ -1,4 +1,8 @@
 # Root-owned file. Contains no PAT. Use a private webhook URL if required.
+#
+# Mode must be 0640 root:azuredevops-mcp, NOT 0600 root: ExecStartPre runs
+# "azdo-pat doctor" as User=azuredevops-mcp and has to read this file.
+# Only notification.webhook_url is secret; keep that URL itself confidential.
 organization: your-organization
 project: your-project
 store_dir: /var/lib/azure-devops-mcp/pat

@@ -24,7 +24,7 @@ LimitCORE=0
 
 # Non-secret settings.
 Environment=MCP_TRANSPORT=http
-Environment=MCP_LISTEN_ADDRESS=127.0.0.1:8080
+Environment=MCP_LISTEN_ADDRESS=127.0.0.1:8141
 Environment=MCP_ENDPOINT=/mcp
 Environment=LOG_FORMAT=json
 Environment=LOG_LEVEL=info
@@ -40,7 +40,20 @@ TimeoutStopSec=30s
 # --- Hardening -------------------------------------------------------------
 NoNewPrivileges=true
 PrivateTmp=true
-PrivateDevices=true
+#
+# PrivateDevices= MUST stay disabled: the PAT arrives through
+# LoadCredentialEncrypted=, and systemd decrypts it with the TPM2 device
+# (/dev/tpmrm0) before ExecStart. A private /dev does not expose that device,
+# so the unit dies with:
+#   Failed to open specified TCTI device file /dev/tpmrm0: Operation not permitted
+#   Failed to set up credentials: Protocol error (status=243/CREDENTIALS)
+#
+# If you must re-enable PrivateDevices=true, store the PAT with a host-key-only
+# credential instead of host+tpm2 (see docs/PAT_OPERATIONS.md).
+PrivateDevices=false
+# /dev/tpmrm0 is crw-rw---- tss:tss. The service user must be in that group.
+# Harmless when the group does not exist.
+SupplementaryGroups=tss
 ProtectSystem=strict
 ProtectHome=true
 ProtectKernelTunables=true
@@ -53,7 +66,7 @@ LockPersonality=true
 MemoryDenyWriteExecute=true
 SystemCallArchitectures=native
 # The private control socket is not exposed on the public HTTP listener.
-ReadWritePaths=/dev/null /run/azure-devops-mcp
+ReadWritePaths=/var/lib/azure-devops-mcp /run/azure-devops-mcp
 
 [Install]
 WantedBy=multi-user.target

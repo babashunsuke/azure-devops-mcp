@@ -11,6 +11,15 @@ case "$1" in
                 --no-create-home --shell /usr/sbin/nologin azuredevops-mcp
         fi
         install -d -m 0755 -o root -g root /var/lib/azure-devops-mcp /var/lib/azure-devops-mcp/pat
+        # pat.yaml holds no secret (organization, project, paths only), but the
+        # service user must read it: ExecStartPre runs as User=azuredevops-mcp
+        # and azdo-pat doctor would otherwise fail with
+        # "cannot read PAT management configuration".  The .env file keeps 0600
+        # because it carries MCP_AUTH_TOKEN.
+        if [ -f /etc/azure-devops-mcp/pat.yaml ]; then
+            chown root:azuredevops-mcp /etc/azure-devops-mcp/pat.yaml
+            chmod 0640 /etc/azure-devops-mcp/pat.yaml
+        fi
         if [ ! -d /etc/credstore.encrypted ]; then
             install -d -m 0700 -o root -g root /etc/credstore.encrypted
         fi
