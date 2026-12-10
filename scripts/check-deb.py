@@ -15,7 +15,9 @@ import tempfile
 CONFIG_MODES = {
     "etc/azure-devops-mcp/activation.yaml": 0o644,
     "etc/azure-devops-mcp/azure-devops-mcp.env": 0o600,
-    "etc/azure-devops-mcp/pat.yaml": 0o600,
+    # pat.yaml holds no secret and is read by ExecStartPre as the service user.
+    # postinst narrows the group to azuredevops-mcp and keeps mode 0640.
+    "etc/azure-devops-mcp/pat.yaml": 0o640,
 }
 UNITS = {"azure-devops-mcp.service", "azdo-pat-check.service", "azdo-pat-check.timer"}
 DOCS = {"DESIGN.md", "DESIGN_2.md", "DESIGN_3.md", "PAT_OPERATIONS.md", "DEBIAN_PACKAGE.md"}

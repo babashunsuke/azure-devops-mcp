@@ -3,7 +3,7 @@
 # Replace mcp.example.com with your host name. Caddy obtains and renews the
 # certificate automatically (ports 80/443 must be reachable).
 #
-# The MCP server itself listens on 127.0.0.1:8080 and validates its own
+# The MCP server itself listens on 127.0.0.1:8141 and validates its own
 # bearer token (MCP_AUTH_TOKEN). Caddy adds TLS in front of it.
 
 mcp.example.com {
@@ -18,7 +18,7 @@ mcp.example.com {
 	}
 
 	handle @mcp {
-		reverse_proxy 127.0.0.1:8080 {
+		reverse_proxy 127.0.0.1:8141 {
 			# Streamable HTTP uses long lived responses: disable buffering
 			# and allow streaming.
 			flush_interval -1
@@ -30,7 +30,7 @@ mcp.example.com {
 	}
 
 	handle @health {
-		reverse_proxy 127.0.0.1:8080
+		reverse_proxy 127.0.0.1:8141
 	}
 
 	handle {

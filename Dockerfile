@@ -35,10 +35,10 @@ COPY --from=build /src/configs/config.example.yaml /etc/azure-devops-mcp/config.
 USER nonroot:nonroot
 
 ENV MCP_TRANSPORT=http \
-    MCP_LISTEN_ADDRESS=0.0.0.0:8080 \
+    MCP_LISTEN_ADDRESS=0.0.0.0:8141 \
     MCP_ENDPOINT=/mcp \
     LOG_FORMAT=json
 
-EXPOSE 8080
+EXPOSE 8141
 
 ENTRYPOINT ["/usr/local/bin/azure-devops-mcp"]

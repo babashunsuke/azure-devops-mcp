@@ -3,7 +3,7 @@
 #   cp .env.example .env   # fill in AZURE_DEVOPS_* and MCP_AUTH_TOKEN
 #   docker compose up -d --build
 #
-# The service listens on 127.0.0.1:8080 by default: put Caddy (see
+# The service listens on 127.0.0.1:8141 by default: put Caddy (see
 # deploy/caddy/Caddyfile) in front of it for HTTPS, or change the port
 # mapping only if the network is trusted.
 
@@ -22,10 +22,10 @@ services:
       MCP_TRANSPORT: http
       # Inside the container the listener must bind all interfaces; access is
       # restricted by the published port and the bearer token.
-      MCP_LISTEN_ADDRESS: 0.0.0.0:8080
+      MCP_LISTEN_ADDRESS: 0.0.0.0:8141
       LOG_FORMAT: json
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:8141:8141"
     read_only: true
     security_opt:
       - no-new-privileges:true

@@ -96,7 +96,9 @@ for package_binary in azure-devops-mcp azdo-pat; do
     chmod 0755 "$package_root/usr/bin/$package_binary"
 done
 
-install -m 0600 configs/pat.example.yaml "$package_root/etc/azure-devops-mcp/pat.yaml"
+# pat.yaml contains no secret and is read by ExecStartPre=/usr/bin/azdo-pat
+# doctor, which runs as User=azuredevops-mcp: 0640, group fixed in postinst.
+install -m 0640 configs/pat.example.yaml "$package_root/etc/azure-devops-mcp/pat.yaml"
 install -m 0600 deploy/systemd/azure-devops-mcp.env.example "$package_root/etc/azure-devops-mcp/azure-devops-mcp.env"
 install -m 0644 configs/activation.example.yaml "$package_root/etc/azure-devops-mcp/activation.yaml"
 for package_unit in azure-devops-mcp.service azdo-pat-check.service azdo-pat-check.timer; do

@@ -28,7 +28,7 @@ allowed_projects: []
 # --- MCP transport ----------------------------------------------------------
 # stdio or http
 transport: stdio
-listen_address: 127.0.0.1:8080
+listen_address: 127.0.0.1:8141
 endpoint: /mcp
 # Bearer token required from MCP clients on the HTTP transport. Mandatory when
 # listening on a non-loopback address. Minimum 16 characters.

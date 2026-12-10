@@ -222,6 +222,40 @@ journalctl -u azdo-pat-check.service
 
 ## 秘密情報の扱い
 
+`/etc/azure-devops-mcp/pat.yaml`は秘密を含まないため`0640 root:azuredevops-mcp`とします。
+サービスユニットの`ExecStartPre=/usr/bin/azdo-pat doctor`は`User=azuredevops-mcp`で実行され、
+このファイルを読む必要があるため、`0600 root`では起動が
+`azdo-pat: cannot read PAT management configuration`で失敗します。
+(`azure-devops-mcp.env`は`MCP_AUTH_TOKEN`を含むので`0600 root`のままにします。)
+
 PAT本体は暗号化ファイルでは0600、メタデータはPATを含まない0644です。ストアのディレクトリはroot所有0755とし、サービスユーザーはメタデータだけを直接読めます。systemdがcredentialを復号し、MCPは`$CREDENTIALS_DIRECTORY/azure-devops-pat`から読み込みます。復号結果を通常ファイルや環境変数へコピーしません。
 
 Goプロセスはコアダンプとdumpabilityを無効化し、systemdユニットも`LimitCORE=0`を設定します。暗号化・復号コマンドのエラー詳細をそのままログへ転送しません。Goの不変文字列や実行時内部のコピーの完全消去は保証できず、実行中の認証にはメモリ上にPATが存在します。root・カーネル侵害からの秘匿を保証する方式ではありません。
+
+### TPM2を使う場合のサンドボックス制約(必須)
+
+`host+tpm2`で暗号化したPATは、systemdが**ExecStartより前**に`/dev/tpmrm0`を使って復号します。
+このためユニットで`PrivateDevices=true`を設定すると復号に失敗し、サービスは起動しません。
+
+```text
+Failed to open specified TCTI device file /dev/tpmrm0: Operation not permitted
+azure-devops-mcp.service: Failed to set up credentials: Protocol error
+Main process exited, code=exited, status=243/CREDENTIALS
+```
+
+必要な設定は次の2つです。
+
+```ini
+PrivateDevices=false
+SupplementaryGroups=tss
+```
+
+`/dev/tpmrm0`は`crw-rw----`の所有者`tss`なので、サービスユーザーを`tss`グループに加えます
+(グループが存在しない環境では無害)。`ai-task-bridge`も同じ理由で同じ設定を使っています。
+
+なお、`PrivateDevices=false`にしても`ProtectSystem=strict`、`ProtectHome`、
+`RestrictNamespaces`、`MemoryDenyWriteExecute`、`CapabilityBoundingSet=`などの
+他の制限は有効なままです。デバイス分離のみを外す形でTPMと両立させます。
+
+TPMを使わずデバイス分離を維持したい場合は、`host`鍵のみで暗号化してください
+(`systemd-creds encrypt --with-key=host`)。
