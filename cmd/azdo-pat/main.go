@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -29,6 +30,10 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if err := run(ctx, os.Args[1:]); err != nil {
+		if errors.Is(err, errNeedsAttention) {
+			// Findings were already printed; exit 3 means "action required".
+			os.Exit(3)
+		}
 		fmt.Fprintln(os.Stderr, "azdo-pat:", err)
 		os.Exit(1)
 	}
@@ -39,11 +44,11 @@ func run(ctx context.Context, args []string) error {
 		return errors.New("remove AZURE_DEVOPS_PAT from the environment; use the password prompt")
 	}
 	if len(args) == 0 {
-		return errors.New("usage: azdo-pat {register|update|status|test|rollback|check|recover|confirm-retirement} [-config FILE] [-expires RFC3339] [--activate]")
+		return errors.New("usage: azdo-pat {register|update|status|doctor|test|rollback|check|recover|confirm-retirement} [-config FILE] [-expires RFC3339] [--activate] [--systemd-status]")
 	}
 	command := args[0]
 	switch command {
-	case "register", "update", "status", "test", "rollback", "check", "recover", "confirm-retirement":
+	case "register", "update", "status", "doctor", "test", "rollback", "check", "recover", "confirm-retirement":
 	default:
 		return errors.New("unknown subcommand")
 	}
@@ -54,6 +59,8 @@ func run(ctx context.Context, args []string) error {
 	expiresText := fs.String("expires", "", "actual expiration timestamp (RFC3339, timezone required)")
 	activate := fs.Bool("activate", false, "restart and verify MCP; restore the previous PAT if activation fails")
 	transaction := fs.String("transaction", "", "transaction ID whose previous PAT was revoked manually")
+	systemdStatus := fs.Bool("systemd-status", false, "print one line suitable for systemd Status= (doctor only)")
+	quiet := fs.Bool("quiet", false, "print nothing when no action is needed (doctor only)")
 	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
 		return errors.New("invalid arguments; PAT values must only be entered at the password prompt")
 	}
@@ -66,11 +73,19 @@ func run(ctx context.Context, args []string) error {
 	if (command == "confirm-retirement") != (*transaction != "") {
 		return errors.New("--transaction is required only for confirm-retirement")
 	}
+	if (*systemdStatus || *quiet) && command != "doctor" {
+		return errors.New("--systemd-status and --quiet are only valid for doctor")
+	}
 	cfg, err := pat.LoadConfig(*path)
 	if err != nil {
 		return err
 	}
 	store := pat.Store{Root: cfg.StoreDir, Cryptor: pat.SystemdCryptor{}}
+	if command == "doctor" {
+		// Reads only the metadata file; no lock is needed and root is not
+		// required, so the unit can report status before privilege checks.
+		return runDoctor(cfg, *systemdStatus, *quiet)
+	}
 	if command == "status" || command == "check" {
 		return store.WithLock(func() error {
 			s, err := store.Status(time.Now())
@@ -220,3 +235,39 @@ func verifyReadAccess(ctx context.Context, client *azuredevops.Client, project s
 	}
 	return nil
 }
+
+// runDoctor prints operator-facing findings for the stored PAT metadata.
+//
+// Exit status is 0 when no action is needed, 3 when action is needed and 1 on a
+// usage or I/O error, so callers (and systemd) can distinguish "needs
+// attention" from "broken".
+func runDoctor(cfg pat.Config, systemdStatus, quiet bool) error {
+	ds := pat.DiagnoseFile(filepath.Join(cfg.StoreDir, "current", "metadata.json"), time.Now())
+
+	if systemdStatus {
+		// One line only: systemd prints Status= on a single wrapped line.
+		fmt.Println(pat.StatusLine(ds))
+		if pat.NeedsAttention(ds) {
+			return errNeedsAttention
+		}
+		return nil
+	}
+
+	if quiet && !pat.NeedsAttention(ds) {
+		return nil
+	}
+	for _, d := range ds {
+		fmt.Printf("[%s] %s\n", d.Severity, d.Summary)
+		if d.Action != "" {
+			fmt.Printf("        対処: %s\n", d.Action)
+		}
+	}
+	if pat.NeedsAttention(ds) {
+		return errNeedsAttention
+	}
+	return nil
+}
+
+// errNeedsAttention signals findings that require an operator. It maps to exit
+// status 3 and is not printed as a program error.
+var errNeedsAttention = errors.New("needs attention")

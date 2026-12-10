@@ -5,7 +5,6 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-Type=simple
 User=azuredevops-mcp
 Group=azuredevops-mcp
 WorkingDirectory=/opt/azure-devops-mcp
@@ -29,9 +28,21 @@ Environment=MCP_ENDPOINT=/mcp
 Environment=LOG_FORMAT=json
 Environment=LOG_LEVEL=info
 
+# Fail the start with an explicit reason when the PAT is missing or expired,
+# instead of starting and failing on the first request. Exit status 3 means
+# "action required"; the message is printed to the journal.
+ExecStartPre=/opt/azure-devops-mcp/azdo-pat doctor --quiet
 ExecStart=/opt/azure-devops-mcp/azure-devops-mcp
 Restart=on-failure
 RestartSec=5s
+
+# The server reports readiness and the PAT diagnosis through sd_notify, which
+# "systemctl status" shows as the Status= line: the PAT state first, then the
+# command to run. Type=notify makes those messages visible before ExecStart
+# finishes starting up.
+Type=notify
+NotifyAccess=main
+
 
 # Graceful shutdown: SIGTERM is forwarded and the server drains connections.
 KillSignal=SIGTERM
